@@ -8,7 +8,7 @@ In Greek myth, the Hesperides were nymphs who kept the golden apples, together w
 - **Unlocked by your master password only.** Without it, the file shows nothing: not your records, not their titles, not their URLs.
 - **Simple, documented crypto.** Argon2id and AES-256-GCM. The file format is specified in [docs/VAULT_FORMAT.md](docs/VAULT_FORMAT.md) and comes with test vectors.
 
-> Status: design phase. See [docs/DESIGN.md](docs/DESIGN.md).
+> Status: early development. The macOS app works; iOS is next. See [docs/DESIGN.md](docs/DESIGN.md).
 
 ## Developing
 
@@ -16,6 +16,20 @@ In Greek myth, the Hesperides were nymphs who kept the golden apples, together w
 git config core.hooksPath .githooks   # once per clone: enables the secret guard
 brew install gitleaks xcodegen
 cp Config/Local.xcconfig.example Config/Local.xcconfig   # then fill in your Team ID
+```
+
+Then generate the Xcode project (it is gitignored; `project.yml` is the source of truth) and build:
+
+```bash
+xcodegen generate
+open Hesperides.xcodeproj        # scheme: Hesperides-macOS
+swift test --package-path Packages/VaultCore
+```
+
+Debug builds have a scripted walkthrough that uses a throwaway vault with fake data and saves PNGs of each screen to `~/Library/Containers/<bundle id>/Data/tmp/ui-demo/`:
+
+```bash
+open build/DerivedData/Build/Products/Debug/Hesperides.app --args -uiDemo
 ```
 
 `Config/Local.xcconfig` is gitignored, so your Team ID and bundle ID prefix never reach the repo. The pre-commit hook refuses to commit any of the following:

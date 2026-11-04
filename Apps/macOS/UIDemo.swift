@@ -1,0 +1,99 @@
+#if DEBUG
+import AppKit
+import SwiftUI
+import VaultCore
+
+/// Debug-only scripted walkthrough that captures the app's own windows to PNGs, for visual
+/// checks without Screen Recording permission. Uses a throwaway vault with FAKE data in the
+/// sandbox temp directory; never touches the real vault.
+///
+///   open Hesperides.app --args -uiDemo
+///   → ~/Library/Containers/<bundle id>/Data/tmp/ui-demo/*.png
+enum UIDemo {
+    static var isEnabled: Bool { ProcessInfo.processInfo.arguments.contains("-uiDemo") }
+    static var outputDirectory: URL { FileManager.default.temporaryDirectory.appending(path: "ui-demo") }
+
+    static func makeModel() -> AppModel {
+        let dir = FileManager.default.temporaryDirectory.appending(path: "ui-demo-vault")
+        try? FileManager.default.removeItem(at: dir)
+        return AppModel(repository: VaultRepository(directory: dir))
+    }
+
+    static func run(_ model: AppModel) async {
+        let out = outputDirectory
+        try? FileManager.default.removeItem(at: out)
+        try? FileManager.default.createDirectory(at: out, withIntermediateDirectories: true)
+
+        await pause(); snap("01-create")
+        do { try await model.createVault(password: "demo password") } catch { print("UIDemo: create failed: \(error)"); return }
+        await pause(); snap("02-empty")
+
+        let card = Record(template: Templates.card, title: "Demo Visa", fields: [
+            "number": "4111111111111111", "expiration": "12/29", "securityCode": "123", "pin": "4321",
+            "cardholderName": "Jane Doe", "notes": "Fake test card",
+        ], favorite: true)
+        let password = Record(template: Templates.password, title: "Home Wi-Fi", fields: ["password": "fake-wifi-pass", "notes": "Router in the hallway"])
+        let note = Record(template: Templates.note, title: "Recovery Codes", fields: ["notes": "1111-2222\n3333-4444\n(fake)"])
+        let login = Record(template: Templates.login, title: "Example Mail", fields: [
+            "username": "jane@example.com", "password": "Fake-P4ss!word", "website": "mail.example.com",
+            "notes": "Two-factor enabled.",
+        ], customFields: [CustomField(label: "Security question", kind: .text, value: "Fake answer")])
+        for record in [card, password, note, login] { model.saveRecord(record, isNew: true) }
+        await pause(); snap("03-login-detail")
+        dumpTables("03-login-detail")
+
+        model.lastCreatedID = card.id
+        await pause(); snap("04-card-detail")
+
+        model.edit(login)
+        await pause(); snap("05-edit")
+        model.editing = nil
+
+        model.showGenerator = true
+        await pause(); snap("06-generator")
+        model.showGenerator = false
+
+        model.copy("Fake-P4ss!word", label: "Password")
+        await pause(0.4); snap("07-toast")
+
+        model.lock()
+        await pause(); snap("08-unlock")
+
+        do { try await model.unlock(password: "demo password") } catch { print("UIDemo: unlock failed: \(error)") }
+        await pause(); snap("09-unlocked-again")
+
+        print("UIDemo done: \(out.path)")
+    }
+
+    /// Lists table views in the main window with their row counts (sanity check for lists
+    /// that window capture may not render, e.g. inside glass containers).
+    private static func dumpTables(_ name: String) {
+        guard let root = NSApp.windows.first(where: { $0.isVisible })?.contentView else { return }
+        var lines: [String] = []
+        func walk(_ view: NSView) {
+            if let table = view as? NSTableView {
+                lines.append("\(type(of: table)) rows=\(table.numberOfRows) frame=\(table.convert(table.bounds, to: nil))")
+            }
+            view.subviews.forEach(walk)
+        }
+        walk(root)
+        try? lines.joined(separator: "\n").write(to: outputDirectory.appending(path: "\(name)-tables.txt"), atomically: true, encoding: .utf8)
+    }
+
+    private static func pause(_ seconds: Double = 1.0) async {
+        try? await Task.sleep(for: .seconds(seconds))
+    }
+
+    /// Renders every visible window of this app (including sheets) into PNGs.
+    private static func snap(_ name: String) {
+        for (index, window) in NSApp.windows.enumerated() where window.isVisible && window.frame.width > 50 {
+            guard let view = window.contentView?.superview ?? window.contentView,
+                  let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { continue }
+            view.cacheDisplay(in: view.bounds, to: rep)
+            let suffix = index == 0 ? "" : "-w\(index)"
+            let url = outputDirectory.appending(path: "\(name)\(suffix).png")
+            try? rep.representation(using: .png, properties: [:])?.write(to: url)
+        }
+    }
+}
+#endif

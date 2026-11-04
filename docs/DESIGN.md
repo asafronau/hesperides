@@ -42,7 +42,7 @@ docs/
 | File tampered with or corrupted | ✅ | GCM authentication covers the whole file, header included. Tampering makes unlocking fail; the app never silently accepts a modified file |
 | Attacker weakens the stored Argon2 settings | ✅ | The app refuses to open a file whose settings are below a minimum, and always saves with the current defaults |
 | Device left unlocked | ✅ (partial) | Inactivity auto-lock. On macOS, also locks on screen lock or sleep. Content is hidden in the app switcher |
-| Clipboard snooping | ✅ (partial) | Copied values never go to Universal Clipboard and are cleared after 30 s. On macOS they're also marked concealed so clipboard managers skip them |
+| Clipboard snooping | ✅ (partial) | Copied values are cleared after 30 s. On iOS they're local-only (no Universal Clipboard). On macOS they're marked concealed/transient so clipboard managers skip them; macOS has no public API to keep them off Universal Clipboard |
 | Malware or a debugger on the unlocked device | ❌ | Out of scope. Swift can't reliably wipe strings from memory. On lock we discard everything and wipe key bytes where we can, but that is best effort |
 | Weak master password | ⚠️ | A strength meter at setup and when changing the password. The app warns but doesn't block |
 

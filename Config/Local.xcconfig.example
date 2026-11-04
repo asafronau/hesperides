@@ -6,3 +6,6 @@ DEVELOPMENT_TEAM = XXXXXXXXXX
 
 // Reverse-DNS prefix you own; bundle IDs become <prefix>.Hesperides
 BUNDLE_ID_PREFIX = com.example
+
+// Sign with your development certificate instead of ad-hoc.
+CODE_SIGN_IDENTITY = Apple Development
