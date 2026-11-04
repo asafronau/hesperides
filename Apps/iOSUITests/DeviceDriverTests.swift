@@ -87,6 +87,25 @@ final class DeviceDriverTests: XCTestCase {
         }
     }
 
+    /// Unlocks and screenshots the main screens (list, detail, editor, generator).
+    @MainActor func testScreens() throws {
+        start()
+        unlock()
+        showAllItems()
+        snapshot("list")
+        let first = app.cells.firstMatch
+        tap(first)
+        snapshot("detail")
+        tap(app.buttons["Edit"])
+        snapshot("edit")
+        tap(app.buttons["Cancel"])
+        tap(app.buttons["Back"].exists ? app.buttons["Back"] : app.buttons["All Items"])
+        tap(app.buttons["More"])
+        tap(app.buttons["Password Generator"])
+        snapshot("generator")
+        tap(app.buttons["Done"])
+    }
+
     // MARK: - Helpers
 
     @MainActor private func unlock() {

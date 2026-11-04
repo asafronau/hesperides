@@ -72,13 +72,20 @@ struct GeneratorSheet: View {
                 Toggle("Numbers (0–9)", isOn: $options.digits)
                 Toggle("Special characters", isOn: $options.special)
                 if options.special {
-                    HStack {
-                        TextField("Allowed special characters", text: $options.specialAllowlist)
-                            .font(.body.monospaced())
-                            .plainEntry()
-                        Button("Reset") { options.specialAllowlist = GeneratorOptions.defaultSpecialAllowlist }
-                            .buttonStyle(.borderless)
-                            .disabled(options.specialAllowlist == GeneratorOptions.defaultSpecialAllowlist)
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("Allowed special characters")
+                        HStack(spacing: 8) {
+                            TextField("Allowed special characters", text: $options.specialAllowlist)
+                                .labelsHidden()
+                                .font(.body.monospaced())
+                                .plainEntry()
+                                #if os(macOS)
+                                .textFieldStyle(.roundedBorder)
+                                #endif
+                            Button("Reset") { options.specialAllowlist = GeneratorOptions.defaultSpecialAllowlist }
+                                .buttonStyle(.borderless)
+                                .disabled(options.specialAllowlist == GeneratorOptions.defaultSpecialAllowlist)
+                        }
                     }
                 }
             }
@@ -87,7 +94,7 @@ struct GeneratorSheet: View {
         .modifier(GeneratorChrome(mode: mode, password: password, onClose: { dismiss() }, copy: {
             model.copy(password, label: "Password")
         }))
-        .macSheetSize(width: 440)
+        .macSheetSize(width: 500)
         .onAppear(perform: regenerate)
         .onChange(of: options) { regenerate() }
         .onDisappear(perform: persistOptions)

@@ -195,7 +195,7 @@ struct ChangePasswordView: View {
         .formStyle(.grouped)
         .sheetChrome("Change Master Password", onCancel: { dismiss() },
                      confirmTitle: "Change", canConfirm: canChange, working: action.isRunning, onConfirm: change)
-        .macSheetSize(width: 400)
+        .macSheetSize(width: 480)
         .disabled(action.isRunning)
     }
 
@@ -241,7 +241,7 @@ private struct ImportPasswordView: View {
         .formStyle(.grouped)
         .sheetChrome("Import and Merge", onCancel: { dismiss() },
                      confirmTitle: "Import", canConfirm: !password.isEmpty, working: action.isRunning, onConfirm: importFile)
-        .macSheetSize(width: 420)
+        .macSheetSize(width: 480)
     }
 
     private func importFile() {

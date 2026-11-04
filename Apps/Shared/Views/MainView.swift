@@ -108,15 +108,8 @@ struct MainToolbar: ToolbarContent {
             .help("New item")
         }
         #if os(macOS)
-        ToolbarItemGroup(placement: .primaryAction) {
-            Button { model.presentation.showGenerator = true } label: {
-                Label("Password Generator", systemImage: "wand.and.stars")
-            }
-            .help("Password generator")
-            Button { model.presentation.syncSheet = .sync } label: {
-                Label("Sync", systemImage: "arrow.triangle.2.circlepath")
-            }
-            .help("Sync with your other devices")
+        // Generator and Sync live at the bottom of the sidebar (and in the Vault menu).
+        ToolbarItem(placement: .primaryAction) {
             Button { model.lock() } label: {
                 Label("Lock", systemImage: "lock")
             }
@@ -172,7 +165,31 @@ struct SidebarView: View {
                 row(.trash, icon: "trash", records: records)
             }
         }
+        #if os(macOS)
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            VStack(alignment: .leading, spacing: 2) {
+                Divider().padding(.bottom, 6)
+                toolButton("Password Generator", icon: "wand.and.stars") { model.presentation.showGenerator = true }
+                toolButton("Sync", icon: "arrow.triangle.2.circlepath") { model.presentation.syncSheet = .sync }
+            }
+            .padding([.horizontal, .bottom], 10)
+        }
+        #endif
     }
+
+    #if os(macOS)
+    private func toolButton(_ title: String, icon: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Label(title, systemImage: icon)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 8)
+                .padding(.vertical, 5)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .foregroundStyle(.secondary)
+    }
+    #endif
 
     private func row(_ item: SidebarItem, icon: String, records: [Record]) -> some View {
         Label(item.title, systemImage: icon)

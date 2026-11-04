@@ -61,7 +61,7 @@ struct BackupsView: View {
         }
         .sheetChrome("Restore from Backup", onCancel: { dismiss() },
                      confirmTitle: "Restore", canConfirm: selection != nil) { confirming = true }
-        .macSheetSize(width: 440, minHeight: 380)
+        .macSheetSize(width: 480, minHeight: 380)
         .onAppear { backups = model.repository.listBackups() }
         .confirmationDialog("Replace the current vault with this backup?", isPresented: $confirming) {
             Button("Restore", role: .destructive) {

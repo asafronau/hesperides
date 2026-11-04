@@ -199,6 +199,8 @@ import Testing
         var record = sampleLogin()
         payload.upsert(record, now: t0)
         #expect(payload.record(record.id)?.passwordChangedAt == nil)
+        #expect(payload.record(record.id)?.createdAt == t0)
+        #expect(payload.record(record.id)?.modifiedAt == t0)
 
         record.title = "Renamed"
         record.fields["notes"] = "other notes"

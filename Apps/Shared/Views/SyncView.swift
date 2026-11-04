@@ -73,7 +73,7 @@ struct SyncView: View {
         }
         .formStyle(.grouped)
         .sheetChrome("Sync", cancelTitle: "Done", onCancel: { dismiss() })
-        .macSheetSize(width: 460, minHeight: 380)
+        .macSheetSize(width: 480, minHeight: 380)
         .onChange(of: mode, initial: true) { _, mode in
             switch mode {
             case .sync: sync.startSync()
@@ -137,7 +137,7 @@ struct JoinVaultView: View {
                 joinTask = nil
             }
         }
-        .macSheetSize(width: 460, minHeight: 380)
+        .macSheetSize(width: 480, minHeight: 380)
         .onAppear { sync.startLookingForPairingOffers() }
         .onDisappear {
             joinTask?.cancel()  // a vault that arrives after Cancel is not installed

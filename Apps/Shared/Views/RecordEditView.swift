@@ -80,7 +80,7 @@ struct RecordEditView: View {
             canConfirm: canSave,
             onConfirm: save
         )
-        .macSheetSize(minWidth: 480, minHeight: 520, idealHeight: 620)
+        .macSheetSize(minWidth: 520, minHeight: 560, idealHeight: 700)
         .interactiveDismissDisabled(hasChanges)
         // Typing in the sheet counts as activity for auto-lock (on iOS the keyboard's touches
         // are not seen by the app's window).
@@ -168,6 +168,8 @@ struct FieldEditor: View {
             VStack(alignment: .leading, spacing: 4) {
                 Text(label).font(.caption).foregroundStyle(.secondary)
                 TextEditor(text: $text)
+                    .font(.body)
+                    .padding(.horizontal, -5)  // the text view's line padding; aligns text with the label
                     .frame(minHeight: 70)
                     .scrollContentBackground(.hidden)
                     .accessibilityLabel(label)
@@ -184,6 +186,7 @@ struct FieldEditor: View {
                     }
                     .plainEntry()
                     .keyboard(kind == .password ? .ascii : .numbers)
+                    .formEntry(label)
                     Button {
                         revealed.toggle()
                     } label: {

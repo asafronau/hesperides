@@ -55,6 +55,17 @@ extension View {
         #endif
     }
 
+    /// A text entry in a form. On macOS the label is drawn separately, so a font set on the
+    /// field (e.g. monospaced) does not leak into the label; on iOS the label stays the
+    /// field's placeholder.
+    func formEntry(_ label: String) -> some View {
+        #if os(macOS)
+        LabeledContent(label) { labelsHidden() }
+        #else
+        self
+        #endif
+    }
+
     /// Title plus Cancel/Confirm actions for a sheet. macOS: title on top, buttons at the bottom.
     /// iOS: a navigation bar with the buttons in it.
     func sheetChrome(
