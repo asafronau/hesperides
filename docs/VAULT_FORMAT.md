@@ -27,7 +27,7 @@ The payload is authenticated together with **header bytes** `[0, 10+H)`: magic, 
     "alg": "argon2id",
     "version": 19,
     "memoryKiB": 262144,
-    "iterations": 3,
+    "iterations": 5,
     "parallelism": 4,
     "salt": "<base64, 16 bytes>"
   },
@@ -122,9 +122,25 @@ ciphertext, tag = AES-256-GCM-Encrypt(key = vaultKey, nonce = random 12 bytes, p
 
 ## 7. Test vectors
 
-`Packages/VaultCore/Tests/Fixtures/vectors/` will contain fake-data vectors. Each vector provides:
-- a fixed password, salt, wrap nonce, vault key, payload nonce and payload JSON
-- the Argon2 settings `memoryKiB = 65536`, `iterations = 2`, `parallelism = 1`
-- the expected KEK and the expected file bytes, in hex
+[`Packages/VaultCore/Tests/VaultCoreTests/Fixtures/vectors/v1-vectors.json`](../Packages/VaultCore/Tests/VaultCoreTests/Fixtures/vectors/v1-vectors.json) contains fake-data vectors. Each one gives these inputs:
+- a password, given exactly as typed. One vector uses an NFD-encoded password, to test normalization.
+- Argon2 settings (`memoryKiB = 65536`, `iterations = 2`) and a salt
+- the vault key, wrap nonce and payload nonce
+- the **exact** header JSON bytes and payload JSON bytes. These are given as bytes because the header is part of the AAD and JSON serialization is not canonical.
 
-A conforming implementation MUST reproduce those bytes exactly and MUST decrypt them back to the same payload. Further vectors cover failure cases: a wrong password, a tampered header byte, a tampered ciphertext byte, Argon2 settings below the minimum, and non-zero padding. Each must be rejected.
+And these expected outputs:
+- `expectedKEK`
+- `expectedFile`, the whole file in hex
+
+A conforming implementation MUST reproduce `expectedKEK` and `expectedFile` exactly from those inputs, and MUST decrypt `expectedFile` back to the payload JSON.
+
+The VaultCore test suite also covers the failure cases, each of which must be rejected:
+- a wrong password
+- a tampered header byte
+- a tampered ciphertext byte
+- Argon2 settings below the minimum
+- non-zero padding
+- an unsupported format version
+- a payload `vaultId` that doesn't match the header
+
+Argon2id itself is checked against the RFC 9106 test vector.

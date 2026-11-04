@@ -54,7 +54,7 @@ KEK ──AES-256-GCM wrap──► wrapped vault key   (vault key = 32 random b
 vault key ──AES-256-GCM(AAD = header bytes)──► encrypted payload (all records + settings)
 ```
 
-- **Argon2id defaults:** 256 MiB memory, 3 iterations, 4 lanes, 16-byte salt. That should unlock in under about 1 s on an Apple Silicon Mac or a recent iPhone; we'll confirm by benchmark. The settings are stored in the header so they can be raised later. Minimum accepted on open: 64 MiB and 2 iterations.
+- **Argon2id defaults:** 256 MiB memory, 5 iterations, 4 lanes, 16-byte salt. Measured at 0.29 s on an Apple Silicon Mac (`Argon2Tests.defaultParametersTiming`); iPhone timing still to be measured, target under 1 s. The settings are stored in the header so they can be raised later. Minimum accepted on open: 64 MiB and 2 iterations.
 - **The whole vault is re-encrypted on every save** with a fresh random nonce, then written atomically (temp file, then replace). A personal vault is well under 1 MB, so this is cheap, and it means no per-record metadata ever leaks.
 - **Changing the master password:**
   - The user enters the current password and the new one twice.
