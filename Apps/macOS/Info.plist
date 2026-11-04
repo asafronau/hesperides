@@ -39,8 +39,14 @@
 	<string>public.app-category.productivity</string>
 	<key>LSMinimumSystemVersion</key>
 	<string>$(MACOSX_DEPLOYMENT_TARGET)</string>
+	<key>NSBonjourServices</key>
+	<array>
+		<string>_hesperides._tcp</string>
+	</array>
 	<key>NSHumanReadableCopyright</key>
 	<string>GPL-3.0</string>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>Hesperides uses the local network only to sync your encrypted vault between your own devices.</string>
 	<key>UTExportedTypeDeclarations</key>
 	<array>
 		<dict>

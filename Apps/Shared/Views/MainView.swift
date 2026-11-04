@@ -22,14 +22,17 @@ struct MainView: View {
     @State private var sidebar: SidebarItem? = .all
     @State private var selection: UUID?
     @State private var search = ""
+    @State private var compactColumn = NavigationSplitViewColumn.content
 
     var body: some View {
         @Bindable var model = model
-        NavigationSplitView {
+        NavigationSplitView(preferredCompactColumn: $compactColumn) {
             SidebarView(selection: $sidebar)
                 .navigationSplitViewColumnWidth(min: 180, ideal: 200)
         } content: {
             RecordListView(filter: sidebar ?? .all, search: search, selection: $selection)
+                .searchable(text: $search, prompt: "Search")
+                .toolbar { MainToolbar() }
                 .navigationSplitViewColumnWidth(min: 240, ideal: 290)
         } detail: {
             if let id = selection, let record = model.payload?.record(id), !record.isTombstone {
@@ -37,38 +40,6 @@ struct MainView: View {
                     .id(record.id)
             } else {
                 ContentUnavailableView("No Selection", systemImage: "lock.shield", description: Text("Select an item to see its details."))
-            }
-        }
-        .searchable(text: $search, placement: .sidebar, prompt: "Search")
-        .toolbar {
-            ToolbarItemGroup(placement: .primaryAction) {
-                Menu {
-                    ForEach(Templates.all) { template in
-                        Button {
-                            model.newRecord(template: template)
-                        } label: {
-                            Label(template.name, systemImage: template.icon)
-                        }
-                    }
-                } label: {
-                    Label("New Item", systemImage: "plus")
-                }
-                .disabled(model.isReadOnly)
-                .help("New item")
-
-                Button {
-                    model.showGenerator = true
-                } label: {
-                    Label("Password Generator", systemImage: "wand.and.stars")
-                }
-                .help("Password generator")
-
-                Button {
-                    model.lock()
-                } label: {
-                    Label("Lock", systemImage: "lock")
-                }
-                .help("Lock (⌘L)")
             }
         }
         .safeAreaInset(edge: .top, spacing: 0) {
@@ -90,12 +61,80 @@ struct MainView: View {
         .sheet(isPresented: $model.showGenerator) {
             GeneratorSheet(mode: .standalone)
         }
+        .sheet(isPresented: $model.showSync) {
+            SyncView()
+        }
+        #if os(iOS)
+        .sheet(isPresented: $model.showSettings) {
+            SettingsView()
+        }
+        #endif
         .onChange(of: model.lastCreatedID) { _, id in
             guard let id else { return }
             if case .trash = sidebar ?? .all { sidebar = .all }
             search = ""
             selection = id
         }
+    }
+}
+
+/// App-level actions, shown above the item list.
+struct MainToolbar: ToolbarContent {
+    @Environment(AppModel.self) private var model
+
+    var body: some ToolbarContent {
+        ToolbarItem(placement: .primaryAction) {
+            Menu {
+                ForEach(Templates.all) { template in
+                    Button {
+                        model.newRecord(template: template)
+                    } label: {
+                        Label(template.name, systemImage: template.icon)
+                    }
+                }
+            } label: {
+                Label("New Item", systemImage: "plus")
+            }
+            .disabled(model.isReadOnly)
+            .help("New item")
+        }
+        #if os(macOS)
+        ToolbarItemGroup(placement: .primaryAction) {
+            Button { model.showGenerator = true } label: {
+                Label("Password Generator", systemImage: "wand.and.stars")
+            }
+            .help("Password generator")
+            Button { model.showSync = true } label: {
+                Label("Sync", systemImage: "arrow.triangle.2.circlepath")
+            }
+            .help("Sync with your other devices")
+            Button { model.lock() } label: {
+                Label("Lock", systemImage: "lock")
+            }
+            .help("Lock (⌘L)")
+        }
+        #else
+        ToolbarItem(placement: .topBarTrailing) {
+            Menu {
+                Button { model.showGenerator = true } label: {
+                    Label("Password Generator", systemImage: "wand.and.stars")
+                }
+                Button { model.showSync = true } label: {
+                    Label("Sync", systemImage: "arrow.triangle.2.circlepath")
+                }
+                Button { model.showSettings = true } label: {
+                    Label("Settings", systemImage: "gearshape")
+                }
+            } label: {
+                Label("More", systemImage: "ellipsis")
+            }
+        }
+        ToolbarItem(placement: .topBarTrailing) {
+            Button { model.lock() } label: {
+                Label("Lock", systemImage: "lock")
+            }
+        }
+        #endif
     }
 }
 
@@ -191,11 +230,13 @@ struct RecordListView: View {
         } message: {
             Text("This cannot be undone.")
         }
+        #if os(macOS)
         .onDeleteCommand {
             guard let id = selection, let record = model.payload?.record(id), record.isActive else { return }
             model.trash(id)
             selection = nil
         }
+        #endif
     }
 
     @ViewBuilder

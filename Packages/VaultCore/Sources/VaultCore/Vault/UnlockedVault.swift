@@ -92,6 +92,7 @@ public struct UnlockedVault: Sendable {
         let kek = try VaultFile.deriveKEK(password: new, parameters: kdf)
         let wrap = VaultFile.wrap(vaultKey: vaultKey, kek: kek, vaultId: header.vaultId, nonce: random.bytes(count: VaultFile.nonceLength))
         header = VaultHeader(vaultId: header.vaultId, kdf: kdf, keyWrap: wrap)
+        payload.masterPasswordChangedAt = .nowMilliseconds()
     }
 
     /// Re-encrypts another file of this same vault (e.g. a backup) under the current header,
@@ -106,5 +107,44 @@ public struct UnlockedVault: Sendable {
             headerBytes: VaultFile.headerBytes(for: header),
             nonce: random.bytes(count: VaultFile.nonceLength)
         )
+    }
+}
+
+// MARK: - Sync
+
+extension UnlockedVault {
+    public struct SyncOutcome: Equatable, Sendable {
+        /// Records added or updated locally.
+        public var recordsChanged: Int
+        /// True if the other device's master password was newer and its header was adopted.
+        public var adoptedNewerPassword: Bool
+    }
+
+    /// Pre-shared key for syncing with other devices that hold this vault (DESIGN.md §10).
+    public var syncKey: SymmetricKey { SyncCrypto.syncKey(vaultKey: vaultKey, vaultID: vaultID) }
+
+    /// Opens another copy of this same vault (e.g. from a synced device) with the vault key
+    /// held in memory, whatever master password that copy's header uses.
+    public func openSibling(file: Data) throws(VaultError) -> UnlockedVault {
+        let parsed = try VaultFile.parse(file)
+        guard parsed.header.vaultId == vaultID else { throw .vaultIDMismatch }
+        try parsed.header.kdf.validate()
+        return try Self.open(parsed: parsed, vaultKey: vaultKey)
+    }
+
+    /// Merges a sibling copy into this one: records per DESIGN.md §10, and the header of
+    /// whichever copy had its master password changed most recently.
+    public mutating func merge(sibling other: UnlockedVault) throws(VaultError) -> SyncOutcome {
+        guard !isReadOnly else { throw .readOnly }
+        guard other.vaultID == vaultID else { throw .vaultIDMismatch }
+        let changed = payload.merge(other.payload)
+        var adopted = false
+        if let theirs = other.payload.masterPasswordChangedAt,
+           theirs > (payload.masterPasswordChangedAt ?? .distantPast) {
+            header = other.header
+            payload.masterPasswordChangedAt = theirs
+            adopted = true
+        }
+        return SyncOutcome(recordsChanged: changed, adoptedNewerPassword: adopted)
     }
 }

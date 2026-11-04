@@ -83,6 +83,12 @@ extension VaultPayload {
         if let incomingDeleted = incoming.deletedAt, local.deletedAt == nil {
             return incomingDeleted >= local.modifiedAt
         }
-        return incoming.modifiedAt > local.modifiedAt
+        if incoming.modifiedAt != local.modifiedAt {
+            return incoming.modifiedAt > local.modifiedAt
+        }
+        // Same timestamp, different content: pick deterministically so every device converges.
+        let a = (try? VaultFile.jsonEncoder.encode(incoming)) ?? Data()
+        let b = (try? VaultFile.jsonEncoder.encode(local)) ?? Data()
+        return a.lexicographicallyPrecedes(b) == false && a != b
     }
 }

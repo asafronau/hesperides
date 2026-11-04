@@ -176,20 +176,44 @@ The record's `title` plays the role of "name" for every template. Fields that do
 - **Fallbacks:** encrypted export via AirDrop (MVP), and Wi-Fi sync with the Mac (phase 2).
 - **To verify on real hardware in phase 2:** Quick Start transfer with iCloud Backup for the app turned off, and restore from an encrypted Finder backup.
 
-## 10. Wi-Fi sync (phase 2, outline)
+## 10. Wi-Fi sync
 
-- **Discovery:** Bonjour service `_hesperides._tcp` on the local network, using Network.framework.
-- **Initial pairing:**
-  1. The new device shows a 6-digit code and receives the encrypted vault file over TLS.
-  2. The user checks that the code matches on both screens.
-  3. The user types the master password on the new device.
-  4. The vault file is useless to a man-in-the-middle, and the master password never crosses the network.
-- **Later syncs:** TLS 1.3 with a pre-shared key, where PSK = HKDF-SHA256(vault key, salt = vault ID, info = "hesperides-sync-v1"). Only devices holding the same vault can complete the handshake.
-- **Merge:**
-  - Records are compared one by one by `id`, and the newer `modifiedAt` wins. Ties are broken by device ID.
-  - A tombstone beats any edit made before its `deletedAt`.
-  - If both sides changed the same record since the last sync, keep both: the loser becomes "Title (conflict)".
-- A master password change propagates through the header, so other devices then ask for the new password.
+Implemented in `VaultCore/Sync` and `Apps/Shared/SyncCoordinator.swift`. Nothing listens on the network unless the Sync sheet, or the "Set Up from Another Device" screen, is open.
+
+- **Discovery:** Bonjour service `_hesperides._tcp` via Network.framework. The TXT record holds:
+  - `mode`: `sync` or `pair`
+  - `id`: a random per-launch instance ID, so a device can ignore its own advertisement
+  - in sync mode only, `tag`: the first 8 bytes of HMAC-SHA256(sync key, "hesperides:advert:v1"), so peers recognise the same vault without the vault ID being revealed
+- **Transport:**
+  - TLS 1.2 with a pre-shared key, cipher suite `TLS_ECDHE_PSK_WITH_CHACHA20_POLY1305_SHA256`, which gives forward secrecy.
+  - The listener accepts local-network connections only.
+  - Messages are length-prefixed JSON, capped at 64 MiB.
+- **Sync key:** HKDF-SHA256(vault key, salt = vault ID string, info = "hesperides:sync:v1"). Only devices holding the same vault can complete the handshake.
+- **Pairing a new device:**
+  1. The existing device (Sync → Add a Device) shows a random 6-digit code and listens with PSK = HKDF-SHA256(code, salt = "hesperides:pair:v1").
+  2. The new device sends `pairRequest` and receives the encrypted vault file.
+  3. The user types the master password on the new device. The master password never crosses the network.
+  4. The code works once. Pairing stops after 3 failed handshakes.
+- **Sync:**
+  1. The initiator sends its sealed vault file.
+  2. The responder opens it with its own copy of the vault key (`openSibling`), merges, saves, and replies with its merged file.
+  3. The initiator merges that reply. Both now hold identical records.
+- **Merge rules:**
+  - Records are compared one by one by `id`, and the newer `modifiedAt` wins.
+  - A tombstone beats edits made before its `deletedAt`.
+  - Equal timestamps with different content are resolved deterministically, by comparing the records' JSON bytes, so all devices converge.
+  - Not yet implemented: keeping both versions as a conflict copy when both sides edited the same record since the last sync.
+- **Master password changes propagate:**
+  - Changing the password records `masterPasswordChangedAt` in the payload.
+  - On sync, the header from the most recent change is adopted, along with its salt and wrapped key, and local backups are re-wrapped.
+  - The other device then unlocks with the new password.
+- **Settings stay local.** Only records and the header are merged.
+- **Entitlements:**
+  - The macOS app needs `network.client` and `network.server`. They are used only for this.
+  - iOS asks for Local Network permission (`NSLocalNetworkUsageDescription`, `NSBonjourServices`).
+- **Verified:**
+  - Unit tests run real TLS-PSK over loopback: full sync, a different vault rejected, a wrong pairing code rejected.
+  - A manual end-to-end test between the macOS app and the iOS simulator: pairing, then two-way sync.
 
 ## 11. Phases
 
@@ -197,7 +221,7 @@ The record's `title` plays the role of "name" for every template. Fields that do
    - VaultCore (format, crypto, model, templates, generator) with tests and test vectors.
    - The macOS app: create/unlock, CRUD, search, favorites, Recently Deleted, auto-lock, clipboard, changing the master password, automatic backups, encrypted export/import, mSecure CSV import.
    - Then the iOS app on the same core.
-2. Wi-Fi sync; verify new-iPhone transfer.
+2. ~~Wi-Fi sync~~ (done); verify the new-iPhone transfer on real hardware; conflict copies.
 3. Custom templates, password history per field, weak/reused password audit, plaintext CSV export, maybe TOTP.
 4. Android.
 

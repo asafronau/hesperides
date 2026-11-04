@@ -39,6 +39,8 @@ targets:
         LSApplicationCategoryType: public.app-category.productivity
         LSMinimumSystemVersion: $(MACOSX_DEPLOYMENT_TARGET)
         NSHumanReadableCopyright: "GPL-3.0"
+        NSLocalNetworkUsageDescription: Hesperides uses the local network only to sync your encrypted vault between your own devices.
+        NSBonjourServices: [_hesperides._tcp]
         UTExportedTypeDeclarations:
           - UTTypeIdentifier: org.hesperides.vault
             UTTypeDescription: Hesperides Vault
@@ -57,3 +59,43 @@ targets:
         CODE_SIGN_ENTITLEMENTS: Apps/macOS/Hesperides.entitlements
         ENABLE_HARDENED_RUNTIME: "YES"
         COMBINE_HIDPI_IMAGES: "YES"
+
+  Hesperides-iOS:
+    type: application
+    platform: iOS
+    sources:
+      - Apps/Shared
+      - Apps/iOS
+    dependencies:
+      - package: VaultCore
+    info:
+      path: Apps/iOS/Info.plist
+      properties:
+        CFBundleDisplayName: Hesperides
+        CFBundleName: Hesperides
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        UILaunchScreen: {}
+        LSSupportsOpeningDocumentsInPlace: false
+        UIApplicationSceneManifest:
+          UIApplicationSupportsMultipleScenes: false
+        UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait, UIInterfaceOrientationLandscapeLeft, UIInterfaceOrientationLandscapeRight]
+        UISupportedInterfaceOrientations~ipad: [UIInterfaceOrientationPortrait, UIInterfaceOrientationPortraitUpsideDown, UIInterfaceOrientationLandscapeLeft, UIInterfaceOrientationLandscapeRight]
+        NSLocalNetworkUsageDescription: Hesperides uses the local network only to sync your encrypted vault between your own devices.
+        NSBonjourServices: [_hesperides._tcp]
+        UTExportedTypeDeclarations:
+          - UTTypeIdentifier: org.hesperides.vault
+            UTTypeDescription: Hesperides Vault
+            UTTypeConformsTo: [public.data]
+            UTTypeTagSpecification:
+              public.filename-extension: [hesp]
+        CFBundleDocumentTypes:
+          - CFBundleTypeName: Hesperides Vault
+            CFBundleTypeRole: Viewer
+            LSHandlerRank: Owner
+            LSItemContentTypes: [org.hesperides.vault]
+    settings:
+      base:
+        PRODUCT_NAME: Hesperides
+        PRODUCT_BUNDLE_IDENTIFIER: $(BUNDLE_ID_PREFIX).Hesperides
+        TARGETED_DEVICE_FAMILY: "1,2"

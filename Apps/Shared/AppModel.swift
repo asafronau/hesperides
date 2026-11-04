@@ -24,6 +24,10 @@ final class AppModel {
     // UI routing that menu commands also drive.
     var editing: EditSession?
     var showGenerator = false
+    var showSync = false
+    /// Which tab the Sync sheet opens on.
+    var syncSheetMode: SyncView.Mode = .sync
+    var showSettings = false
     var toast: String?
     /// Set when a new record is saved, so the list can select it.
     var lastCreatedID: UUID?
@@ -31,6 +35,7 @@ final class AppModel {
 
     let repository: VaultRepository
     let clipboard = Clipboard()
+    let sync = SyncCoordinator()
 
     @ObservationIgnored private var lastActivity = Date()
     @ObservationIgnored private var lockTimer: Timer?
@@ -41,6 +46,7 @@ final class AppModel {
             ?? FileManager.default.temporaryDirectory.appending(path: "Hesperides"))
         self.repository = repo
         phase = repo.vaultExists ? .locked : .needsSetup
+        sync.attach(self)
     }
 
     var payload: VaultPayload? { vault?.payload }
@@ -75,8 +81,11 @@ final class AppModel {
 
     func lock() {
         guard phase == .unlocked else { return }
+        sync.reset()
         editing = nil
         showGenerator = false
+        showSync = false
+        showSettings = false
         toast = nil
         vault = nil
         clipboard.clearIfOurs()
@@ -220,6 +229,25 @@ final class AppModel {
         lock()
         try repository.replaceVault(with: data)
         phase = .locked
+    }
+
+    // MARK: - Sync
+
+    /// The current vault file to send to a peer.
+    func syncFile() throws -> Data {
+        guard let vault else { throw VaultError.io("The vault is locked.") }
+        return try vault.sealed()
+    }
+
+    /// Merges a peer's copy of this vault and saves.
+    func mergeFromPeer(file: Data) throws -> UnlockedVault.SyncOutcome {
+        guard var working = vault else { throw VaultError.io("The vault is locked.") }
+        let sibling = try working.openSibling(file: file)
+        let outcome = try working.merge(sibling: sibling)
+        vault = working
+        try repository.write(working.sealed())
+        if outcome.adoptedNewerPassword { try repository.rewrapBackups(using: working) }
+        return outcome
     }
 
     func restore(_ backup: VaultRepository.Backup) throws {

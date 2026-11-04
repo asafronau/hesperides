@@ -77,6 +77,9 @@ public struct VaultPayload: Equatable, Sendable, Codable {
     /// User-defined templates (future). Opaque in schema v1; preserved as-is.
     public var templates: [JSONValue]
     public var records: [Record]
+    /// When the master password was last changed. Sync uses it to decide which header
+    /// (salt + wrapped key) is current. Absent until the first change.
+    public var masterPasswordChangedAt: Date?
     var extras: [String: JSONValue] = [:]
 
     public init(vaultID: UUID, now: Date = .nowMilliseconds()) {
@@ -91,7 +94,7 @@ public struct VaultPayload: Equatable, Sendable, Codable {
     enum CodingKeys: String, CodingKey, CaseIterable {
         case schemaVersion
         case vaultID = "vaultId"
-        case createdAt, settings, templates, records
+        case createdAt, settings, templates, records, masterPasswordChangedAt
     }
 
     public init(from decoder: any Decoder) throws {
@@ -102,6 +105,7 @@ public struct VaultPayload: Equatable, Sendable, Codable {
         settings = try c.decodeIfPresent(VaultSettings.self, forKey: .settings) ?? VaultSettings()
         templates = try c.decodeIfPresent([JSONValue].self, forKey: .templates) ?? []
         records = try c.decodeIfPresent([Record].self, forKey: .records) ?? []
+        masterPasswordChangedAt = try c.decodeDateIfPresent(.masterPasswordChangedAt)
         extras = try Extras.decode(from: decoder, known: CodingKeys.self)
     }
 
@@ -113,6 +117,7 @@ public struct VaultPayload: Equatable, Sendable, Codable {
         try c.encode(settings, forKey: .settings)
         try c.encode(templates, forKey: .templates)
         try c.encode(records, forKey: .records)
+        if let masterPasswordChangedAt { try c.encodeDate(masterPasswordChangedAt, forKey: .masterPasswordChangedAt) }
         try Extras.encode(extras, to: encoder)
     }
 

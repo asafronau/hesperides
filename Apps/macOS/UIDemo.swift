@@ -10,7 +10,9 @@ import VaultCore
 ///   open Hesperides.app --args -uiDemo
 ///   → ~/Library/Containers/<bundle id>/Data/tmp/ui-demo/*.png
 enum UIDemo {
-    static var isEnabled: Bool { ProcessInfo.processInfo.arguments.contains("-uiDemo") }
+    static var isEnabled: Bool { ProcessInfo.processInfo.arguments.contains("-uiDemo") || isSyncHost }
+    /// `-uiDemoSyncHost`: create a fake vault and offer it for pairing, then wait for syncs.
+    static var isSyncHost: Bool { ProcessInfo.processInfo.arguments.contains("-uiDemoSyncHost") }
     static var outputDirectory: URL { FileManager.default.temporaryDirectory.appending(path: "ui-demo") }
 
     static func makeModel() -> AppModel {
@@ -20,6 +22,7 @@ enum UIDemo {
     }
 
     static func run(_ model: AppModel) async {
+        if isSyncHost { return await runSyncHost(model) }
         let out = outputDirectory
         try? FileManager.default.removeItem(at: out)
         try? FileManager.default.createDirectory(at: out, withIntermediateDirectories: true)
@@ -63,6 +66,47 @@ enum UIDemo {
         await pause(); snap("09-unlocked-again")
 
         print("UIDemo done: \(out.path)")
+    }
+
+    /// Pairs with another device, then keeps syncing. Writes `sync-host.txt` every second
+    /// (status, pairing code, record titles — all fake data) for the test driver to read.
+    static func runSyncHost(_ model: AppModel) async {
+        let out = outputDirectory
+        try? FileManager.default.removeItem(at: out)
+        try? FileManager.default.createDirectory(at: out, withIntermediateDirectories: true)
+        do { try await model.createVault(password: "demo password") } catch { print("UIDemo: create failed: \(error)"); return }
+        for title in ["Demo Bank", "Demo Email", "Demo Wi-Fi"] {
+            model.saveRecord(Record(template: Templates.login, title: title, fields: ["username": "jane@example.com", "password": "fake-\(title.count)"]), isNew: true)
+        }
+        model.syncSheetMode = .addDevice
+        model.showSync = true
+        var paired = false
+        var addedAfterPairing = false
+        while true {
+            await pause(1)
+            model.noteActivity()  // keep the demo vault unlocked
+            let status = "\(model.sync.status)"
+            if !paired, status.contains("succeeded") {
+                paired = true
+                snap("sync-paired")
+                model.showSync = false
+                await pause(1)
+                model.saveRecord(Record(template: Templates.note, title: "Added on Mac after pairing", fields: ["notes": "fake"]), isNew: true)
+                addedAfterPairing = true
+                model.syncSheetMode = .sync
+                model.showSync = true
+            }
+            let titles = model.payload?.activeRecords.map(\.title).sorted().joined(separator: "|") ?? "-"
+            let report = """
+            phase=\(model.phase)
+            status=\(status)
+            code=\(model.sync.pairingCode ?? "-")
+            paired=\(paired) addedAfterPairing=\(addedAfterPairing)
+            peers=\(model.sync.peers.map(\.name).joined(separator: ","))
+            titles=\(titles)
+            """
+            try? report.write(to: out.appending(path: "sync-host.txt"), atomically: true, encoding: .utf8)
+        }
     }
 
     /// Lists table views in the main window with their row counts (sanity check for lists

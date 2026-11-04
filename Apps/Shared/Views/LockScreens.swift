@@ -14,6 +14,7 @@ struct CreateVaultView: View {
     @State private var working = false
     @State private var error: String?
     @State private var importing = false
+    @State private var joining = false
 
     private var canCreate: Bool {
         !password.isEmpty && password == confirmation && acknowledged && !working
@@ -29,10 +30,8 @@ struct CreateVaultView: View {
 
             VStack(alignment: .leading, spacing: 10) {
                 SecureField("Master password", text: $password)
-                    .textContentType(.newPassword)
                 StrengthMeter(password: password)
                 SecureField("Repeat master password", text: $confirmation)
-                    .textContentType(.newPassword)
                     .onSubmit(create)
                 if !confirmation.isEmpty && password != confirmation {
                     Text("Passwords don't match.").font(.caption).foregroundStyle(.red)
@@ -59,12 +58,15 @@ struct CreateVaultView: View {
                 .keyboardShortcut(.defaultAction)
                 .disabled(!canCreate)
 
+                Button("Set Up from Another Device…") { joining = true }
+                    .linkButtonStyle()
                 Button("Open Existing Vault File…") { importing = true }
-                    .buttonStyle(.link)
+                    .linkButtonStyle()
             }
         }
         .padding(40)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .sheet(isPresented: $joining) { JoinVaultView() }
         .fileImporter(isPresented: $importing, allowedContentTypes: [.hesperidesVault, .data]) { result in
             do {
                 let url = try result.get()
@@ -106,7 +108,6 @@ struct UnlockView: View {
             AppMark()
             VStack(spacing: 12) {
                 SecureField("Master password", text: $password)
-                    .textContentType(.password)
                     .textFieldStyle(.roundedBorder)
                     .focused($focused)
                     .onSubmit(unlock)
@@ -124,7 +125,7 @@ struct UnlockView: View {
                 .disabled(password.isEmpty || working)
             }
             Button("Restore from Backup…") { showBackups = true }
-                .buttonStyle(.link)
+                .linkButtonStyle()
                 .font(.callout)
         }
         .padding(40)
@@ -159,33 +160,27 @@ struct BackupsView: View {
 
     var body: some View {
         let backups = model.repository.listBackups()
-        VStack(alignment: .leading, spacing: 12) {
-            Text("Restore from Backup").font(.title2.weight(.semibold))
-            Text("Backups are encrypted copies made automatically on every save. Restoring replaces the current vault (which is itself backed up first). Backups open with your current master password.")
-                .font(.callout)
-                .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
-            if backups.isEmpty {
-                ContentUnavailableView("No Backups Yet", systemImage: "clock.arrow.circlepath")
-                    .frame(minHeight: 160)
-            } else {
-                List(backups, selection: $selection) { backup in
+        List(selection: $selection) {
+            Section {
+                ForEach(backups) { backup in
                     Text(backup.date.formatted(date: .abbreviated, time: .standard))
                         .tag(backup)
                 }
-                .frame(minHeight: 200)
-            }
-            HStack {
-                Spacer()
-                Button("Cancel", role: .cancel) { dismiss() }
-                    .keyboardShortcut(.cancelAction)
-                Button("Restore") { confirming = true }
-                    .disabled(selection == nil)
-                    .keyboardShortcut(.defaultAction)
+            } footer: {
+                Text("Encrypted copies made automatically on every save. Restoring replaces the current vault, which is itself backed up first. Backups open with your current master password.")
             }
         }
-        .padding(20)
-        .frame(width: 420)
+        #if os(iOS)
+        .environment(\.editMode, .constant(.active))
+        #endif
+        .overlay {
+            if backups.isEmpty { ContentUnavailableView("No Backups Yet", systemImage: "clock.arrow.circlepath") }
+        }
+        .sheetChrome("Restore from Backup", onCancel: { dismiss() },
+                     confirmTitle: "Restore", canConfirm: selection != nil) { confirming = true }
+        #if os(macOS)
+        .frame(width: 420, height: 380)
+        #endif
         .confirmationDialog("Replace the current vault with this backup?", isPresented: $confirming) {
             Button("Restore", role: .destructive) {
                 guard let selection else { return }

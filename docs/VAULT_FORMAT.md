@@ -101,6 +101,7 @@ ciphertext, tag = AES-256-GCM-Encrypt(key = vaultKey, nonce = random 12 bytes, p
 ```
 
 - **Timestamps** are integer milliseconds since the Unix epoch, UTC.
+- **`masterPasswordChangedAt`** (optional, timestamp) records the last master password change. Sync uses it to adopt the most recent header. Writers omit it until the first change.
 - **`payload.vaultId` MUST equal `header.vaultId`.**
 - **Field values** are always strings. Formatting rules per kind:
   - `monthYear`: `MM/YY`
