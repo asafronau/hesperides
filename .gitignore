@@ -1,0 +1,51 @@
+# ---------------------------------------------------------------
+# Personal / sensitive — NEVER commit
+# ---------------------------------------------------------------
+# Local signing config (Apple Team ID, bundle ID prefix)
+Config/Local.xcconfig
+# Vault files and automatic backups
+*.hesp
+*.hesp.bak
+# Plaintext exports/imports (e.g. an mSecure CSV export). Test fixtures with
+# FAKE data are explicitly re-included below.
+*.csv
+*.tsv
+!Packages/**/Tests/**/Fixtures/*.csv
+# Secrets in any form
+.env
+.env.*
+*.p12
+*.mobileprovision
+*.provisionprofile
+*.cer
+*.certSigningRequest
+*.key
+*.pem
+
+# ---------------------------------------------------------------
+# Generated Xcode project (generated from project.yml by XcodeGen)
+# ---------------------------------------------------------------
+*.xcodeproj/
+*.xcworkspace/
+!Packages/**/*.xcworkspace/
+
+# ---------------------------------------------------------------
+# Xcode / SwiftPM build products and user state
+# ---------------------------------------------------------------
+xcuserdata/
+DerivedData/
+build/
+.build/
+.swiftpm/
+*.xcresult
+*.ipa
+*.dSYM.zip
+*.dSYM
+
+# ---------------------------------------------------------------
+# OS / editor
+# ---------------------------------------------------------------
+.DS_Store
+.idea/
+.vscode/
+*.swp

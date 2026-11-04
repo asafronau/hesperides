@@ -1,0 +1,53 @@
+#!/usr/bin/env bash
+# Hesperides pre-commit guard: blocks personal/sensitive data from being committed.
+# Enable once per clone:  git config core.hooksPath .githooks
+set -euo pipefail
+
+fail=0
+staged=$(git diff --cached --name-only --diff-filter=ACMR)
+
+# 1. Forbidden files, even if someone force-adds them past .gitignore.
+while IFS= read -r f; do
+  [ -z "$f" ] && continue
+  case "$f" in
+    Config/Local.xcconfig | *.hesp | *.hesp.bak | .env | .env.* | \
+    *.p12 | *.mobileprovision | *.provisionprofile | *.cer | *.key | *.pem)
+      echo "pre-commit: refusing to commit sensitive file: $f" >&2; fail=1 ;;
+    *.csv | *.tsv)
+      case "$f" in
+        Packages/*/Tests/*/Fixtures/*) ;;  # fake-data fixtures only
+        *) echo "pre-commit: refusing to commit plaintext export: $f" >&2; fail=1 ;;
+      esac ;;
+  esac
+done <<< "$staged"
+
+# 2. Apple Team ID / signing identity hard-coded anywhere except the example config.
+if git diff --cached -U0 -- . ':(exclude)Config/Local.xcconfig.example' ':(exclude).githooks/*' \
+   | grep -E '^\+' | grep -Eq 'DEVELOPMENT_TEAM *[=:] *"?[A-Z0-9]{10}|"Apple (Development|Distribution): '; then
+  echo "pre-commit: a hard-coded Apple Team ID / signing identity is staged." >&2
+  echo "            Put it in Config/Local.xcconfig (gitignored) instead." >&2
+  fail=1
+fi
+
+# 3. Vault magic bytes (a vault file renamed to something innocent).
+while IFS= read -r f; do
+  [ -z "$f" ] && continue
+  if git show ":$f" 2>/dev/null | head -c 4 | grep -q '^HSPD'; then
+    echo "pre-commit: $f looks like a Hesperides vault file (magic HSPD)." >&2; fail=1
+  fi
+done <<< "$staged"
+
+# 4. Generic secret scanning.
+if command -v gitleaks >/dev/null 2>&1; then
+  if ! gitleaks git --pre-commit --staged --redact --no-banner >/dev/null 2>&1; then
+    echo "pre-commit: gitleaks found possible secrets. Run: gitleaks git --pre-commit --staged --redact -v" >&2
+    fail=1
+  fi
+else
+  echo "pre-commit: WARNING gitleaks not installed (brew install gitleaks); secret scan skipped." >&2
+fi
+
+if [ "$fail" -ne 0 ]; then
+  echo "pre-commit: commit blocked." >&2
+  exit 1
+fi

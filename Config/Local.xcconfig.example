@@ -1,0 +1,8 @@
+// Copy to Config/Local.xcconfig (gitignored) and fill in your own values.
+// Never commit the filled-in file.
+
+// Your Apple Developer Team ID (Xcode > Settings > Accounts, or developer.apple.com > Membership).
+DEVELOPMENT_TEAM = XXXXXXXXXX
+
+// Reverse-DNS prefix you own; bundle IDs become <prefix>.Hesperides
+BUNDLE_ID_PREFIX = com.example
