@@ -11,16 +11,6 @@ extension RecordTemplate {
         default: .gray
         }
     }
-
-    var pluralName: String {
-        switch id {
-        case Templates.login.id: "Logins"
-        case Templates.card.id: "Credit Cards"
-        case Templates.password.id: "Passwords"
-        case Templates.note.id: "Notes"
-        default: name
-        }
-    }
 }
 
 struct TemplateIcon: View {
@@ -79,13 +69,13 @@ enum Formatting {
     static func subtitle(for record: Record) -> String {
         switch record.templateID {
         case Templates.login.id:
-            let user = record.value("username")
-            return user.isEmpty ? record.value("website") : user
+            let user = record.value(Templates.FieldID.username)
+            return user.isEmpty ? record.value(Templates.FieldID.website) : user
         case Templates.card.id:
-            let number = record.value("number")
-            return number.isEmpty ? record.value("cardholderName") : cardNumberMasked(number)
+            let number = record.value(Templates.FieldID.number)
+            return number.isEmpty ? record.value(Templates.FieldID.cardholderName) : cardNumberMasked(number)
         default:
-            return record.value("notes").split(whereSeparator: \.isNewline).first.map(String.init) ?? ""
+            return record.value(Templates.FieldID.notes).split(whereSeparator: \.isNewline).first.map(String.init) ?? ""
         }
     }
 }

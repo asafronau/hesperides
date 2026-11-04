@@ -24,9 +24,9 @@ final class AppModel {
     // UI routing that menu commands also drive.
     var editing: EditSession?
     var showGenerator = false
-    var showSync = false
-    /// Which tab the Sync sheet opens on.
-    var syncSheetMode: SyncView.Mode = .sync
+    /// The Sync sheet, opened on the given tab.
+    var syncSheet: SyncView.Mode?
+    /// iOS only (macOS uses the Settings window).
     var showSettings = false
     var toast: String?
     /// Set when a new record is saved, so the list can select it.
@@ -40,6 +40,9 @@ final class AppModel {
     @ObservationIgnored private var lastActivity = Date()
     @ObservationIgnored private var lockTimer: Timer?
     @ObservationIgnored private var toastTask: Task<Void, Never>?
+    /// Incremented on every unlock, so slow operations can tell if the vault was locked
+    /// (and possibly unlocked again) while they ran.
+    @ObservationIgnored private var unlockGeneration = 0
 
     init(repository: VaultRepository? = nil) {
         let repo = repository ?? VaultRepository(directory: (try? VaultRepository.defaultDirectory())
@@ -52,6 +55,11 @@ final class AppModel {
     var payload: VaultPayload? { vault?.payload }
     var settings: VaultSettings { vault?.payload.settings ?? VaultSettings() }
     var isReadOnly: Bool { vault?.isReadOnly ?? false }
+
+    private func requireVault() throws -> UnlockedVault {
+        guard let vault else { throw VaultError.io("The vault is locked.") }
+        return vault
+    }
 
     // MARK: - Create / unlock / lock
 
@@ -73,6 +81,7 @@ final class AppModel {
 
     private func didUnlock(_ vault: UnlockedVault) {
         self.vault = vault
+        unlockGeneration += 1
         phase = .unlocked
         if self.vault?.payload.purgeExpiredTrash() == true { save() }
         noteActivity()
@@ -84,7 +93,7 @@ final class AppModel {
         sync.reset()
         editing = nil
         showGenerator = false
-        showSync = false
+        syncSheet = nil
         showSettings = false
         toast = nil
         vault = nil
@@ -96,16 +105,19 @@ final class AppModel {
 
     // MARK: - Auto-lock
 
-    /// Called on every user input event inside the app.
+    /// Called on user input inside the app (and while typing in editors).
     func noteActivity() {
         lastActivity = Date()
     }
 
     private func startLockTimer() {
         lockTimer?.invalidate()
-        lockTimer = Timer.scheduledTimer(withTimeInterval: 5, repeats: true) { [weak self] _ in
+        let timer = Timer(timeInterval: 5, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated { self?.checkInactivity() }
         }
+        // `.common` keeps it firing while a menu is open (event-tracking run loop mode).
+        RunLoop.main.add(timer, forMode: .common)
+        lockTimer = timer
     }
 
     func checkInactivity(now: Date = Date()) {
@@ -126,10 +138,14 @@ final class AppModel {
         }
     }
 
-    private func mutate(_ change: (inout VaultPayload) -> Void) {
-        guard vault != nil, !isReadOnly else { return }
+    /// Applies a change to the payload and saves. Returns false if nothing could be changed
+    /// (locked or read-only).
+    @discardableResult
+    private func mutate(_ change: (inout VaultPayload) -> Void) -> Bool {
+        guard vault != nil, !isReadOnly else { return false }
         change(&vault!.payload)
         save()
+        return true
     }
 
     // MARK: - Records
@@ -176,17 +192,26 @@ final class AppModel {
         mutate { $0.settings = updated }
     }
 
+    /// Changes the master password and rotates the vault key (DESIGN.md §4). Argon2 runs off
+    /// the main actor; the result is applied to the *live* vault afterwards, so edits made
+    /// meanwhile are kept.
     func changePassword(current: String, new: String) async throws {
-        guard let original = vault else { return }
-        let updated = try await Task.detached(priority: .userInitiated) {
-            var copy = original
-            try copy.changePassword(current: current, new: new)
-            return copy
+        let snapshot = try requireVault()
+        let generation = unlockGeneration
+        let credentials = try await Task.detached(priority: .userInitiated) {
+            try snapshot.makeNewCredentials(current: current, new: new)
         }.value
-        guard phase == .unlocked else { return }  // locked meanwhile: discard
+        guard phase == .unlocked, unlockGeneration == generation, var updated = vault else {
+            throw VaultError.io("The vault was locked before the password could be changed. Nothing was changed.")
+        }
+        let previous = updated
+        updated.adopt(credentials)
+        // Backups first: if the app dies between the two steps, the vault still opens with the
+        // old password and the backups with the new one; nothing is lost.
+        repository.reencryptBackups(for: updated, previous: previous)
+        try repository.write(updated.sealed(), backupCurrent: false)
         vault = updated
-        try repository.write(updated.sealed())
-        try repository.rewrapBackups(using: updated)
+        sync.reset()  // the sync key changed with the vault key
     }
 
     // MARK: - Clipboard
@@ -206,11 +231,11 @@ final class AppModel {
         }
     }
 
-    // MARK: - Import / export / backups
+    // MARK: - Files: export, import, sync, backups
 
-    func exportData() throws -> Data {
-        guard let vault else { throw VaultError.io("The vault is locked.") }
-        return try vault.sealed()
+    /// The current vault as an encrypted file (for export or a sync peer).
+    func sealedVault() throws -> Data {
+        try requireVault().sealed()
     }
 
     /// Merges records from another vault file, which may have a different master password.
@@ -219,35 +244,28 @@ final class AppModel {
             try UnlockedVault.open(file: file, password: password)
         }.value
         var changed = 0
-        mutate { changed = $0.merge(other.payload) }
+        guard mutate({ changed = $0.merge(other.payload) }) else {
+            throw VaultError.io("The vault is locked or read-only. Nothing was imported.")
+        }
         return changed
     }
 
-    /// Replaces the vault with an existing vault file (first launch or restore). The current
-    /// file, if any, is backed up first. The app ends up locked.
+    /// Merges a peer's copy of this vault and saves. Memory is updated only once the merged
+    /// vault is on disk. Returns the number of records added or updated.
+    func mergeFromPeer(file: Data) throws -> Int {
+        var working = try requireVault()
+        let changed = try working.merge(sibling: working.openSibling(file: file))
+        if changed > 0 { try repository.write(working.sealed()) }
+        vault = working
+        return changed
+    }
+
+    /// Replaces the vault with an existing vault file (first launch, pairing or restore). The
+    /// current file, if any, is backed up first. The app ends up locked.
     func replaceVault(with data: Data) throws {
         lock()
         try repository.replaceVault(with: data)
         phase = .locked
-    }
-
-    // MARK: - Sync
-
-    /// The current vault file to send to a peer.
-    func syncFile() throws -> Data {
-        guard let vault else { throw VaultError.io("The vault is locked.") }
-        return try vault.sealed()
-    }
-
-    /// Merges a peer's copy of this vault and saves.
-    func mergeFromPeer(file: Data) throws -> UnlockedVault.SyncOutcome {
-        guard var working = vault else { throw VaultError.io("The vault is locked.") }
-        let sibling = try working.openSibling(file: file)
-        let outcome = try working.merge(sibling: sibling)
-        vault = working
-        try repository.write(working.sealed())
-        if outcome.adoptedNewerPassword { try repository.rewrapBackups(using: working) }
-        return outcome
     }
 
     func restore(_ backup: VaultRepository.Backup) throws {

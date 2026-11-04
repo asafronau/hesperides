@@ -32,12 +32,14 @@ public struct VaultRepository: Sendable {
         do { return try Data(contentsOf: vaultURL) } catch { throw .io("Could not read the vault: \(error.localizedDescription)") }
     }
 
-    /// Backs up the current file, then atomically replaces it with `data`.
-    public func write(_ data: Data, now: Date = Date()) throws(VaultError) {
+    /// Atomically replaces the vault with `data`. By default the current file is kept as a
+    /// backup first; pass `backupCurrent: false` when the current file must not survive
+    /// (e.g. after a master password change).
+    public func write(_ data: Data, backupCurrent: Bool = true, now: Date = Date()) throws(VaultError) {
         do {
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-            if vaultExists {
-                try backupCurrent(now: now)
+            if backupCurrent, vaultExists {
+                try backUpCurrentFile(now: now)
             }
             try Self.atomicWrite(data, to: vaultURL)
             try pruneBackups(now: now)
@@ -56,14 +58,24 @@ public struct VaultRepository: Sendable {
 
     // MARK: Backups
 
+    private static let backupPrefix = "vault-"
+    private static let backupSuffix = ".hesp.bak"
+
+    private func backupURL(milliseconds: Int64) -> URL {
+        backupsDirectory.appending(path: "\(Self.backupPrefix)\(milliseconds)\(Self.backupSuffix)")
+    }
+
+    private static func backupDate(fileName name: String) -> Date? {
+        guard name.hasPrefix(backupPrefix), name.hasSuffix(backupSuffix),
+              let ms = Int64(name.dropFirst(backupPrefix.count).dropLast(backupSuffix.count))
+        else { return nil }
+        return Date(unixMilliseconds: ms)
+    }
+
     public func listBackups() -> [Backup] {
         let urls = (try? FileManager.default.contentsOfDirectory(at: backupsDirectory, includingPropertiesForKeys: nil)) ?? []
-        return urls.compactMap { url -> Backup? in
-            let name = url.lastPathComponent
-            guard name.hasPrefix("vault-"), name.hasSuffix(".hesp.bak"),
-                  let ms = Int64(name.dropFirst("vault-".count).dropLast(".hesp.bak".count))
-            else { return nil }
-            return Backup(url: url, date: Date(unixMilliseconds: ms))
+        return urls.compactMap { url in
+            Self.backupDate(fileName: url.lastPathComponent).map { Backup(url: url, date: $0) }
         }
         .sorted { $0.date > $1.date }
     }
@@ -72,30 +84,35 @@ public struct VaultRepository: Sendable {
         do { return try Data(contentsOf: backup.url) } catch { throw .io("Could not read the backup: \(error.localizedDescription)") }
     }
 
-    /// Re-encrypts every backup of this vault under the vault's current header, so old
-    /// master passwords stop working on them (DESIGN.md §4). Backups of other vaults are left alone.
-    public func rewrapBackups(using vault: UnlockedVault) throws(VaultError) {
+    /// Re-encrypts every backup of this vault for its current header and key, so the old
+    /// master password stops working on them (DESIGN.md §4). `previous` is the vault as it
+    /// was before a password change (its key opens the existing backups).
+    ///
+    /// Backups that open with neither key are deleted: they are damaged, or sealed with a key
+    /// this device no longer has. Backups of other vaults are left alone. Never stops halfway.
+    /// Returns the number of backups deleted.
+    @discardableResult
+    public func reencryptBackups(for vault: UnlockedVault, previous: UnlockedVault?) -> Int {
+        var deleted = 0
         for backup in listBackups() {
-            let data = try readBackup(backup)
-            guard let header = try? UnlockedVault.peekHeader(file: data), header.vaultId == vault.vaultID else { continue }
-            let rewrapped = try vault.rewrap(file: data)
-            do { try Self.atomicWrite(rewrapped, to: backup.url) } catch {
-                throw .io("Could not update a backup: \(error.localizedDescription)")
+            guard let data = try? readBackup(backup) else { continue }
+            guard let header = try? VaultHeader(file: data), header.vaultID == vault.vaultID else { continue }
+            if let reencrypted = try? vault.reencrypt(file: data, previous: previous),
+               (try? Self.atomicWrite(reencrypted, to: backup.url)) != nil {
+                continue
             }
+            if (try? FileManager.default.removeItem(at: backup.url)) != nil { deleted += 1 }
         }
+        return deleted
     }
 
-    private func backupCurrent(now: Date) throws {
+    private func backUpCurrentFile(now: Date) throws {
         try FileManager.default.createDirectory(at: backupsDirectory, withIntermediateDirectories: true)
         var ms = now.unixMilliseconds
-        var target = backupsDirectory.appending(path: "vault-\(ms).hesp.bak")
-        while FileManager.default.fileExists(atPath: target.path) {
-            ms += 1
-            target = backupsDirectory.appending(path: "vault-\(ms).hesp.bak")
-        }
-        try FileManager.default.copyItem(at: vaultURL, to: target)
+        while FileManager.default.fileExists(atPath: backupURL(milliseconds: ms).path) { ms += 1 }
+        // Read + atomic write (not copyItem) so the backup gets the same file protection.
+        try Self.atomicWrite(Data(contentsOf: vaultURL), to: backupURL(milliseconds: ms))
     }
-
     /// Keeps the newest `keepLatest` backups plus the newest backup of each of the last `keepDailyForDays` days.
     func pruneBackups(now: Date) throws {
         let backups = listBackups()

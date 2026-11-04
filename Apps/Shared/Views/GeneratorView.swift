@@ -1,7 +1,8 @@
 import SwiftUI
 import VaultCore
 
-/// Password generator (DESIGN.md §7). Options are saved to the vault when the sheet closes.
+/// Password generator (DESIGN.md §7). Options are saved to the vault when the sheet goes away
+/// (any way: buttons, Escape, or swiping it down on iOS).
 struct GeneratorSheet: View {
     enum Mode {
         case standalone
@@ -11,10 +12,14 @@ struct GeneratorSheet: View {
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
     let mode: Mode
-    @State private var options = GeneratorOptions()
+    @State private var options: GeneratorOptions
     @State private var password = ""
     @State private var error: String?
-    @State private var loaded = false
+
+    init(mode: Mode, options: GeneratorOptions) {
+        self.mode = mode
+        _options = State(initialValue: options)
+    }
 
     var body: some View {
         Form {
@@ -27,6 +32,7 @@ struct GeneratorSheet: View {
                         .minimumScaleFactor(0.6)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .accessibilityLabel("Generated password")
+                        .accessibilityValue(password)
                     Button(action: regenerate) {
                         Image(systemName: "arrow.clockwise")
                     }
@@ -82,15 +88,10 @@ struct GeneratorSheet: View {
         .modifier(GeneratorChrome(mode: mode, password: password, onClose: close, copy: {
             model.copy(password, label: "Password")
         }))
-        .macSheetWidth(440)
-        .onAppear {
-            options = model.settings.generator
-            loaded = true
-            regenerate()
-        }
-        .onChange(of: options) { _, _ in
-            if loaded { regenerate() }
-        }
+        .macSheetSize(width: 440)
+        .onAppear(perform: regenerate)
+        .onChange(of: options) { regenerate() }
+        .onDisappear(perform: persistOptions)
     }
 
     private func regenerate() {
@@ -106,12 +107,11 @@ struct GeneratorSheet: View {
         }
     }
 
-    private func close() {
-        if !model.isReadOnly {
-            model.updateSettings { $0.generator = options }
-        }
-        dismiss()
+    private func persistOptions() {
+        if !model.isReadOnly { model.updateSettings { $0.generator = options } }
     }
+
+    private func close() { dismiss() }
 }
 
 private struct GeneratorChrome: ViewModifier {

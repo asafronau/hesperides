@@ -15,6 +15,7 @@ Config/Local.xcconfig
 .env
 .env.*
 *.p12
+*.p8
 *.mobileprovision
 *.provisionprofile
 *.cer

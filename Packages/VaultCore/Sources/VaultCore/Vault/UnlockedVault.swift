@@ -10,7 +10,7 @@ public struct UnlockedVault: Sendable {
     /// True when the payload's schema is newer than this app understands (VAULT_FORMAT.md §5).
     public let isReadOnly: Bool
 
-    public var vaultID: UUID { header.vaultId }
+    public var vaultID: UUID { header.vaultID }
 
     // MARK: Create / open
 
@@ -21,12 +21,9 @@ public struct UnlockedVault: Sendable {
         random: some RandomSource = SystemRandomSource()
     ) throws(VaultError) -> UnlockedVault {
         let vaultID = UUID()
-        let kdf = kdf ?? .makeDefault(random: random)
-        let vaultKey = SymmetricKey(data: random.bytes(count: 32))
-        let kek = try VaultFile.deriveKEK(password: password, parameters: kdf)
-        let wrap = VaultFile.wrap(vaultKey: vaultKey, kek: kek, vaultId: vaultID, nonce: random.bytes(count: VaultFile.nonceLength))
-        let header = VaultHeader(vaultId: vaultID, kdf: kdf, keyWrap: wrap)
-        return UnlockedVault(header: header, vaultKey: vaultKey, payload: VaultPayload(vaultID: vaultID), isReadOnly: false)
+        let credentials = try Credentials.make(password: password, vaultID: vaultID, kdf: kdf, random: random)
+        return UnlockedVault(header: credentials.header, vaultKey: credentials.vaultKey,
+                             payload: VaultPayload(vaultID: vaultID), isReadOnly: false)
     }
 
     /// Opens a vault file with the master password. Runs Argon2id: call off the main thread.
@@ -34,25 +31,20 @@ public struct UnlockedVault: Sendable {
         let parsed = try VaultFile.parse(file)
         try parsed.header.kdf.validate()
         let kek = try VaultFile.deriveKEK(password: password, parameters: parsed.header.kdf)
-        let vaultKey = try VaultFile.unwrap(parsed.header.keyWrap, kek: kek, vaultId: parsed.header.vaultId)
+        let vaultKey = try VaultFile.unwrap(parsed.header.keyWrap, kek: kek, vaultID: parsed.header.vaultID)
         return try open(parsed: parsed, vaultKey: vaultKey)
     }
 
     private static func open(parsed: VaultFile.Parsed, vaultKey: SymmetricKey) throws(VaultError) -> UnlockedVault {
         let json = try VaultFile.open(parsed, vaultKey: vaultKey)
         let payload = try VaultPayload.decode(json)
-        guard payload.vaultID == parsed.header.vaultId else { throw .vaultIDMismatch }
+        guard payload.vaultID == parsed.header.vaultID else { throw .vaultIDMismatch }
         return UnlockedVault(
             header: parsed.header,
             vaultKey: vaultKey,
             payload: payload,
             isReadOnly: payload.schemaVersion > VaultPayload.currentSchemaVersion
         )
-    }
-
-    /// Reads only the header (no password needed), e.g. to show which vault a file belongs to.
-    public static func peekHeader(file: Data) throws(VaultError) -> VaultHeader {
-        try VaultFile.parse(file).header
     }
 
     // MARK: Save
@@ -70,37 +62,75 @@ public struct UnlockedVault: Sendable {
 
     // MARK: Master password
 
+    /// A new header and vault key, prepared off the main thread and applied with `adopt(_:)`.
+    public struct Credentials: Sendable {
+        let header: VaultHeader
+        let vaultKey: SymmetricKey
+
+        static func make(password: String, vaultID: UUID, kdf: KDFParameters?, random: some RandomSource) throws(VaultError) -> Credentials {
+            let kdf = kdf ?? .makeDefault(random: random)
+            let vaultKey = SymmetricKey(data: random.bytes(count: VaultFile.keyLength))
+            let kek = try VaultFile.deriveKEK(password: password, parameters: kdf)
+            let wrap = VaultFile.wrap(vaultKey: vaultKey, kek: kek, vaultID: vaultID, nonce: random.bytes(count: VaultFile.nonceLength))
+            return Credentials(header: VaultHeader(vaultID: vaultID, kdf: kdf, keyWrap: wrap), vaultKey: vaultKey)
+        }
+    }
+
     /// Checks a password against this vault's header. Runs Argon2id.
     public func verify(password: String) -> Bool {
         guard let kek = try? VaultFile.deriveKEK(password: password, parameters: header.kdf),
-              let key = try? VaultFile.unwrap(header.keyWrap, kek: kek, vaultId: header.vaultId)
+              let key = try? VaultFile.unwrap(header.keyWrap, kek: kek, vaultID: header.vaultID)
         else { return false }
         return key == vaultKey
     }
 
-    /// Changes the master password: new salt and KEK, same vault key re-wrapped (VAULT_FORMAT.md §6).
-    /// Runs Argon2id twice. The caller must save afterwards and re-wrap backups.
+    /// Verifies `current` and prepares credentials for `new`: a new salt and KEK **and a new
+    /// random vault key**, so copies of the vault opened with the old password (old backups,
+    /// exports, paired devices) cannot read anything saved afterwards (VAULT_FORMAT.md §6).
+    /// Runs Argon2id twice; does not modify the vault.
+    public func makeNewCredentials(
+        current: String,
+        new: String,
+        kdf: KDFParameters? = nil,
+        random: some RandomSource = SystemRandomSource()
+    ) throws(VaultError) -> Credentials {
+        guard !isReadOnly else { throw .readOnly }
+        guard verify(password: current) else { throw .wrongPasswordOrCorrupted }
+        return try Credentials.make(password: new, vaultID: vaultID, kdf: kdf, random: random)
+    }
+
+    /// Switches to new credentials. Keep a copy of the vault from before the call if older
+    /// files (backups) need to be re-encrypted with `reencrypt(file:previous:)`.
+    public mutating func adopt(_ credentials: Credentials) {
+        precondition(credentials.header.vaultID == vaultID, "Credentials belong to another vault")
+        header = credentials.header
+        vaultKey = credentials.vaultKey
+    }
+
+    /// `makeNewCredentials` + `adopt` in one step.
     public mutating func changePassword(
         current: String,
         new: String,
         kdf: KDFParameters? = nil,
         random: some RandomSource = SystemRandomSource()
     ) throws(VaultError) {
-        guard !isReadOnly else { throw .readOnly }
-        guard verify(password: current) else { throw .wrongPasswordOrCorrupted }
-        let kdf = kdf ?? .makeDefault(random: random)
-        let kek = try VaultFile.deriveKEK(password: new, parameters: kdf)
-        let wrap = VaultFile.wrap(vaultKey: vaultKey, kek: kek, vaultId: header.vaultId, nonce: random.bytes(count: VaultFile.nonceLength))
-        header = VaultHeader(vaultId: header.vaultId, kdf: kdf, keyWrap: wrap)
-        payload.masterPasswordChangedAt = .nowMilliseconds()
+        adopt(try makeNewCredentials(current: current, new: new, kdf: kdf, random: random))
     }
 
-    /// Re-encrypts another file of this same vault (e.g. a backup) under the current header,
-    /// so it opens with the current master password. The payload is carried over byte for byte.
-    public func rewrap(file: Data, random: some RandomSource = SystemRandomSource()) throws(VaultError) -> Data {
+    /// Re-encrypts another file of this vault (e.g. a backup) for the current header and key.
+    /// The file may be sealed with the current key or with `previous`'s key (before a password
+    /// change). The payload is carried over byte for byte.
+    public func reencrypt(file: Data, previous: UnlockedVault? = nil, random: some RandomSource = SystemRandomSource()) throws(VaultError) -> Data {
         let parsed = try VaultFile.parse(file)
-        guard parsed.header.vaultId == header.vaultId else { throw .vaultIDMismatch }
-        let json = try VaultFile.open(parsed, vaultKey: vaultKey)
+        guard parsed.header.vaultID == vaultID else { throw .vaultIDMismatch }
+        let json: Data
+        if let current = try? VaultFile.open(parsed, vaultKey: vaultKey) {
+            json = current
+        } else if let previous, previous.vaultID == vaultID {
+            json = try VaultFile.open(parsed, vaultKey: previous.vaultKey)
+        } else {
+            throw .payloadCorrupted
+        }
         return VaultFile.seal(
             payloadJSON: json,
             vaultKey: vaultKey,
@@ -113,38 +143,24 @@ public struct UnlockedVault: Sendable {
 // MARK: - Sync
 
 extension UnlockedVault {
-    public struct SyncOutcome: Equatable, Sendable {
-        /// Records added or updated locally.
-        public var recordsChanged: Int
-        /// True if the other device's master password was newer and its header was adopted.
-        public var adoptedNewerPassword: Bool
-    }
-
     /// Pre-shared key for syncing with other devices that hold this vault (DESIGN.md §10).
+    /// Changes whenever the master password changes, because the vault key does.
     public var syncKey: SymmetricKey { SyncCrypto.syncKey(vaultKey: vaultKey, vaultID: vaultID) }
 
-    /// Opens another copy of this same vault (e.g. from a synced device) with the vault key
-    /// held in memory, whatever master password that copy's header uses.
+    /// Opens another copy of this same vault (from a synced device) with the vault key held in
+    /// memory. Only devices with the same vault key — hence the same master password — can
+    /// produce a file this accepts.
     public func openSibling(file: Data) throws(VaultError) -> UnlockedVault {
         let parsed = try VaultFile.parse(file)
-        guard parsed.header.vaultId == vaultID else { throw .vaultIDMismatch }
-        try parsed.header.kdf.validate()
+        guard parsed.header.vaultID == vaultID else { throw .vaultIDMismatch }
         return try Self.open(parsed: parsed, vaultKey: vaultKey)
     }
 
-    /// Merges a sibling copy into this one: records per DESIGN.md §10, and the header of
-    /// whichever copy had its master password changed most recently.
-    public mutating func merge(sibling other: UnlockedVault) throws(VaultError) -> SyncOutcome {
+    /// Merges a sibling's records into this vault (DESIGN.md §10). The header is never taken
+    /// from the sibling. Returns the number of records added or updated.
+    public mutating func merge(sibling other: UnlockedVault) throws(VaultError) -> Int {
         guard !isReadOnly else { throw .readOnly }
         guard other.vaultID == vaultID else { throw .vaultIDMismatch }
-        let changed = payload.merge(other.payload)
-        var adopted = false
-        if let theirs = other.payload.masterPasswordChangedAt,
-           theirs > (payload.masterPasswordChangedAt ?? .distantPast) {
-            header = other.header
-            payload.masterPasswordChangedAt = theirs
-            adopted = true
-        }
-        return SyncOutcome(recordsChanged: changed, adoptedNewerPassword: adopted)
+        return payload.merge(other.payload)
     }
 }

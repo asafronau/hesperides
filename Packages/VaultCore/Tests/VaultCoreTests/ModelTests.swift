@@ -8,7 +8,7 @@ import Testing
     func sealRaw(_ json: String, vault: UnlockedVault, password: String = "test password") throws -> Data {
         let parsed = try VaultFile.parse(try vault.sealed())
         let kek = try VaultFile.deriveKEK(password: password, parameters: parsed.header.kdf)
-        let key = try VaultFile.unwrap(parsed.header.keyWrap, kek: kek, vaultId: parsed.header.vaultId)
+        let key = try VaultFile.unwrap(parsed.header.keyWrap, kek: kek, vaultID: parsed.header.vaultID)
         return VaultFile.seal(payloadJSON: Data(json.utf8), vaultKey: key, headerBytes: parsed.headerBytes, nonce: Data(repeating: 9, count: 12))
     }
 
@@ -70,6 +70,15 @@ import Testing
         }
     }
 
+    @Test func duplicateRecordIDsAreRejected() throws {
+        let vault = try makeVault()
+        let r = #"{"id":"0F8E7B8C-6D43-4F1A-9E0B-1C2D3E4F5A6B","templateId":"note","templateVersion":1,"title":"x","createdAt":0,"modifiedAt":0}"#
+        let json = #"{"schemaVersion":1,"vaultId":"\#(vault.vaultID.uuidString)","createdAt":0,"records":[\#(r),\#(r)]}"#
+        #expect(throws: VaultError.payloadCorrupted) {
+            try UnlockedVault.open(file: try sealRaw(json, vault: vault), password: "test password")
+        }
+    }
+
     @Test func timestampsAreIntegerMilliseconds() throws {
         var payload = VaultPayload(vaultID: UUID(), now: Date(unixMilliseconds: 1_793_750_400_123))
         payload.upsert(sampleLogin(), now: Date(unixMilliseconds: 1_793_750_400_456))
@@ -81,7 +90,7 @@ import Testing
 }
 
 @Suite struct RecordLifecycleTests {
-    @Test func trashRestorePurge() {
+    @Test func trashRestorePurge() throws {
         var p = VaultPayload(vaultID: UUID())
         let r = sampleLogin()
         p.upsert(r)
@@ -96,7 +105,7 @@ import Testing
 
         p.trash(r.id)
         p.purge(r.id)
-        let tomb = try! #require(p.record(r.id))
+        let tomb = try #require(p.record(r.id))
         #expect(tomb.isTombstone)
         #expect(tomb.title.isEmpty && tomb.fields.isEmpty && tomb.customFields.isEmpty)
         #expect(p.trashedRecords.isEmpty && p.activeRecords.isEmpty)
@@ -115,6 +124,17 @@ import Testing
         #expect(p.record(r.id)?.isTombstone == true)
     }
 
+    @Test func normalizedForSave() {
+        var r = Record(template: Templates.card, title: "  Visa \n", fields: [
+            Templates.FieldID.number: "4111 1111-1111 1111", Templates.FieldID.pin: "", "futureField": "",
+        ])
+        r = r.normalizedForSave()
+        #expect(r.title == "Visa")
+        #expect(r.fields[Templates.FieldID.number] == "4111111111111111")
+        #expect(r.fields[Templates.FieldID.pin] == nil)  // empty template value dropped
+        #expect(r.fields["futureField"] == "")           // unknown field kept untouched
+    }
+
     @Test func searchSkipsConcealedValues() {
         let r = sampleLogin(title: "GitHub")
         #expect(r.matches("git"))
@@ -122,72 +142,5 @@ import Testing
         #expect(r.matches("example.com"))
         #expect(!r.matches("fake-P4ss"))
         #expect(r.matches(""))
-    }
-}
-
-@Suite struct MergeTests {
-    let t0 = Date(unixMilliseconds: 1_000_000_000_000)
-
-    @Test func newerEditWins() {
-        var local = VaultPayload(vaultID: UUID())
-        var r = sampleLogin(title: "Old")
-        local.upsert(r, now: t0)
-        var remote = local
-        r.title = "New"
-        remote.upsert(r, now: t0.addingTimeInterval(10))
-        let changed = local.merge(remote)
-        #expect(changed == 1)
-        #expect(local.record(r.id)?.title == "New")
-        // Merging the older copy back changes nothing.
-        var newer = local
-        let older = VaultPayload(vaultID: UUID()).with(sampleRecord: r, title: "Old", at: t0)
-        let unchanged = newer.merge(older)
-        #expect(unchanged == 0)
-    }
-
-    @Test func tombstoneBeatsEarlierEdit() {
-        var local = VaultPayload(vaultID: UUID())
-        let r = sampleLogin()
-        local.upsert(r, now: t0)
-        var remote = local
-        remote.purge(r.id, now: t0.addingTimeInterval(20))
-        var edited = local.record(r.id)!
-        edited.title = "Edited before delete"
-        local.upsert(edited, now: t0.addingTimeInterval(10))
-        local.merge(remote)
-        #expect(local.record(r.id)?.isTombstone == true)
-    }
-
-    @Test func editAfterDeleteResurrects() {
-        var local = VaultPayload(vaultID: UUID())
-        let r = sampleLogin()
-        local.upsert(r, now: t0)
-        var remote = local
-        local.purge(r.id, now: t0.addingTimeInterval(10))
-        var edited = remote.record(r.id)!
-        edited.title = "Edited after delete"
-        remote.upsert(edited, now: t0.addingTimeInterval(20))
-        local.merge(remote)
-        #expect(local.record(r.id)?.title == "Edited after delete")
-    }
-
-    @Test func newRecordsAreAdded() {
-        var local = VaultPayload(vaultID: UUID())
-        var remote = VaultPayload(vaultID: UUID())
-        remote.upsert(sampleLogin(title: "A"))
-        remote.upsert(sampleLogin(title: "B"))
-        let added = local.merge(remote)
-        #expect(added == 2)
-        #expect(local.activeRecords.count == 2)
-    }
-}
-
-extension VaultPayload {
-    func with(sampleRecord r: Record, title: String, at date: Date) -> VaultPayload {
-        var copy = self
-        var r = r
-        r.title = title
-        copy.upsert(r, now: date)
-        return copy
     }
 }

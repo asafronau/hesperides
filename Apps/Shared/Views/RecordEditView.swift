@@ -45,8 +45,9 @@ struct RecordEditView: View {
                             onGenerate: { generatorTarget = GeneratorTarget(field: .template(field.id)) }
                         )
                     }
+                    // Fields from a newer template version: unknown meaning, so treated as secret.
                     ForEach(draft.unknownFieldIDs, id: \.self) { id in
-                        FieldEditor(label: id, kind: .text, text: templateBinding(id), onGenerate: {})
+                        FieldEditor(label: id, kind: .password, text: templateBinding(id))
                     }
                 }
             }
@@ -78,15 +79,16 @@ struct RecordEditView: View {
             canConfirm: canSave,
             onConfirm: save
         )
-        #if os(macOS)
-        .frame(minWidth: 480, idealWidth: 520, minHeight: 520, idealHeight: 620)
-        #endif
+        .macSheetSize(minWidth: 480, minHeight: 520, idealHeight: 620)
         .interactiveDismissDisabled(hasChanges)
+        // Typing in the sheet counts as activity for auto-lock (on iOS the keyboard's touches
+        // are not seen by the app's window).
+        .onChange(of: draft) { model.noteActivity() }
         .confirmationDialog("Discard changes?", isPresented: $confirmDiscard) {
             Button("Discard Changes", role: .destructive) { dismiss() }
         }
         .sheet(item: $generatorTarget) { target in
-            GeneratorSheet(mode: .pick { password in apply(password, to: target.field) })
+            GeneratorSheet(mode: .pick { password in apply(password, to: target.field) }, options: model.settings.generator)
         }
     }
 
@@ -108,16 +110,10 @@ struct RecordEditView: View {
 
     private func save() {
         guard canSave else { return }
-        var record = draft
-        record.title = record.title.trimmingCharacters(in: .whitespaces)
-        let template = record.template
-        let known = Set(template.fields.map(\.id))
-        // Drop empty values of known fields; values of unknown fields are kept untouched.
-        record.fields = record.fields.filter { !known.contains($0.key) || !$0.value.isEmpty }
-        for field in template.fields where field.kind == .cardNumber {
-            if let value = record.fields[field.id] { record.fields[field.id] = value.filter(\.isNumber) }
-        }
-        model.saveRecord(record, isNew: session.isNew)
+        // An unchanged record is not re-saved: that would bump `modifiedAt` and could win a
+        // sync merge against a real edit made on another device.
+        guard hasChanges || session.isNew else { return dismiss() }
+        model.saveRecord(draft.normalizedForSave(), isNew: session.isNew)
         dismiss()
     }
 }
@@ -149,7 +145,8 @@ struct FieldEditor: View {
     let label: String
     let kind: FieldKind
     @Binding var text: String
-    let onGenerate: () -> Void
+    /// Shows a generator button for password fields when set.
+    var onGenerate: (() -> Void)?
     @State private var revealed = false
 
     var body: some View {
@@ -162,7 +159,7 @@ struct FieldEditor: View {
                     .scrollContentBackground(.hidden)
                     .accessibilityLabel(label)
             }
-        case .password, .pin, .cardNumber:
+        case _ where kind.isConcealed:
             VStack(alignment: .leading, spacing: 4) {
                 HStack {
                     Group {
@@ -173,9 +170,7 @@ struct FieldEditor: View {
                         }
                     }
                     .plainEntry()
-                    #if os(iOS)
-                    .keyboardType(kind == .password ? .asciiCapable : .numberPad)
-                    #endif
+                    .keyboard(kind == .password ? .ascii : .numbers)
                     Button {
                         revealed.toggle()
                     } label: {
@@ -184,7 +179,7 @@ struct FieldEditor: View {
                     .buttonStyle(.borderless)
                     .help(revealed ? "Hide" : "Reveal")
                     .accessibilityLabel(revealed ? "Hide \(label)" : "Reveal \(label)")
-                    if kind == .password {
+                    if kind == .password, let onGenerate {
                         Button(action: onGenerate) {
                             Image(systemName: "wand.and.stars")
                         }
@@ -201,21 +196,15 @@ struct FieldEditor: View {
             }
         case .monthYear:
             TextField(label, text: $text, prompt: Text("MM/YY"))
-                #if os(iOS)
-                .keyboardType(.numbersAndPunctuation)
-                #endif
+                .keyboard(.numbersAndPunctuation)
         case .url:
             TextField(label, text: $text, prompt: Text("https://"))
                 .plainEntry()
-                #if os(iOS)
-                .keyboardType(.URL)
-                #endif
+                .keyboard(.url)
         case .email:
             TextField(label, text: $text)
                 .plainEntry()
-                #if os(iOS)
-                .keyboardType(.emailAddress)
-                #endif
+                .keyboard(.email)
         default:
             TextField(label, text: $text)
                 .plainEntry()

@@ -15,6 +15,15 @@ enum SidebarItem: Hashable {
         case .trash: "Recently Deleted"
         }
     }
+
+    func includes(_ record: Record) -> Bool {
+        switch self {
+        case .all: record.isActive
+        case .favorites: record.isActive && record.favorite
+        case .template(let id): record.isActive && record.templateID == id
+        case .trash: record.isTrashed
+        }
+    }
 }
 
 struct MainView: View {
@@ -59,10 +68,10 @@ struct MainView: View {
             RecordEditView(session: session)
         }
         .sheet(isPresented: $model.showGenerator) {
-            GeneratorSheet(mode: .standalone)
+            GeneratorSheet(mode: .standalone, options: model.settings.generator)
         }
-        .sheet(isPresented: $model.showSync) {
-            SyncView()
+        .sheet(item: $model.syncSheet) { mode in
+            SyncView(initialMode: mode)
         }
         #if os(iOS)
         .sheet(isPresented: $model.showSettings) {
@@ -71,7 +80,7 @@ struct MainView: View {
         #endif
         .onChange(of: model.lastCreatedID) { _, id in
             guard let id else { return }
-            if case .trash = sidebar ?? .all { sidebar = .all }
+            if sidebar == .trash { sidebar = .all }
             search = ""
             selection = id
         }
@@ -104,7 +113,7 @@ struct MainToolbar: ToolbarContent {
                 Label("Password Generator", systemImage: "wand.and.stars")
             }
             .help("Password generator")
-            Button { model.showSync = true } label: {
+            Button { model.syncSheet = .sync } label: {
                 Label("Sync", systemImage: "arrow.triangle.2.circlepath")
             }
             .help("Sync with your other devices")
@@ -119,7 +128,7 @@ struct MainToolbar: ToolbarContent {
                 Button { model.showGenerator = true } label: {
                     Label("Password Generator", systemImage: "wand.and.stars")
                 }
-                Button { model.showSync = true } label: {
+                Button { model.syncSheet = .sync } label: {
                     Label("Sync", systemImage: "arrow.triangle.2.circlepath")
                 }
                 Button { model.showSettings = true } label: {
@@ -143,33 +152,31 @@ struct SidebarView: View {
     @Binding var selection: SidebarItem?
 
     var body: some View {
-        let payload = model.payload
+        let records = model.payload?.records ?? []
+        let known = Set(Templates.all.map(\.id))
+        let unknownTemplates = Set(records.filter(\.isActive).map(\.templateID)).subtracting(known).sorted()
         List(selection: $selection) {
             Section {
-                row(.all, icon: "tray.full", count: payload?.activeRecords.count)
-                row(.favorites, icon: "star", count: payload?.activeRecords.filter(\.favorite).count)
+                row(.all, icon: "tray.full", records: records)
+                row(.favorites, icon: "star", records: records)
             }
             Section("Types") {
                 ForEach(Templates.all) { template in
-                    row(.template(template.id), icon: template.icon,
-                        count: payload?.activeRecords.filter { $0.templateID == template.id }.count)
+                    row(.template(template.id), icon: template.icon, records: records)
                 }
-                let known = Set(Templates.all.map(\.id))
-                let unknown = Set(payload?.activeRecords.map(\.templateID) ?? []).subtracting(known).sorted()
-                ForEach(unknown, id: \.self) { id in
-                    row(.template(id), icon: Templates.template(for: id).icon,
-                        count: payload?.activeRecords.filter { $0.templateID == id }.count)
+                ForEach(unknownTemplates, id: \.self) { id in
+                    row(.template(id), icon: Templates.template(for: id).icon, records: records)
                 }
             }
             Section {
-                row(.trash, icon: "trash", count: payload?.trashedRecords.count)
+                row(.trash, icon: "trash", records: records)
             }
         }
     }
 
-    private func row(_ item: SidebarItem, icon: String, count: Int?) -> some View {
+    private func row(_ item: SidebarItem, icon: String, records: [Record]) -> some View {
         Label(item.title, systemImage: icon)
-            .badge(count ?? 0)
+            .badge(records.count(where: item.includes))
             .tag(item)
     }
 }
@@ -182,15 +189,8 @@ struct RecordListView: View {
     @State private var confirmEmptyTrash = false
 
     private var records: [Record] {
-        guard let payload = model.payload else { return [] }
-        let base: [Record] = switch filter {
-        case .all: payload.activeRecords
-        case .favorites: payload.activeRecords.filter(\.favorite)
-        case .template(let id): payload.activeRecords.filter { $0.templateID == id }
-        case .trash: payload.trashedRecords
-        }
-        return base
-            .filter { $0.matches(search) }
+        (model.payload?.records ?? [])
+            .filter { filter.includes($0) && $0.matches(search) }
             .sorted { $0.title.localizedStandardCompare($1.title) == .orderedAscending }
     }
 
@@ -210,7 +210,7 @@ struct RecordListView: View {
                     ContentUnavailableView.search(text: search)
                 } else if filter == .trash {
                     ContentUnavailableView("No Recently Deleted Items", systemImage: "trash",
-                                           description: Text("Deleted items stay here for 30 days."))
+                                           description: Text("Deleted items stay here for \(VaultPayload.trashRetentionDays) days."))
                 } else {
                     ContentUnavailableView("No Items", systemImage: "tray",
                                            description: Text("Use + to add a login, card, password or note."))

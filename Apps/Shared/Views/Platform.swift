@@ -15,11 +15,21 @@ extension View {
         #endif
     }
 
-    /// Fixed sheet width on macOS; full width on iOS.
+    /// Sheet size on macOS (fixed width, optional minimum height); iOS sheets fill the screen.
     @ViewBuilder
-    func macSheetWidth(_ width: CGFloat) -> some View {
+    func macSheetSize(width: CGFloat? = nil, minWidth: CGFloat? = nil, minHeight: CGFloat? = nil, idealHeight: CGFloat? = nil) -> some View {
         #if os(macOS)
-        frame(width: width)
+        frame(minWidth: width ?? minWidth, idealWidth: width, maxWidth: width, minHeight: minHeight, idealHeight: idealHeight)
+        #else
+        self
+        #endif
+    }
+
+    /// Software keyboard on iOS; no effect on macOS.
+    @ViewBuilder
+    func keyboard(_ type: EntryKeyboard) -> some View {
+        #if os(iOS)
+        keyboardType(type.uiKeyboardType)
         #else
         self
         #endif
@@ -109,7 +119,33 @@ private struct SheetChrome<Content: View>: View {
     }
 }
 
+enum EntryKeyboard {
+    case ascii, numbers, numbersAndPunctuation, url, email
+
+    #if os(iOS)
+    var uiKeyboardType: UIKeyboardType {
+        switch self {
+        case .ascii: .asciiCapable
+        case .numbers: .numberPad
+        case .numbersAndPunctuation: .numbersAndPunctuation
+        case .url: .URL
+        case .email: .emailAddress
+        }
+    }
+    #endif
+}
+
 enum DeviceInfo {
+    /// Generic kind shown to other devices before connecting ("Mac", "iPhone", "iPad").
+    static var kind: String {
+        #if os(macOS)
+        "Mac"
+        #else
+        UIDevice.current.userInterfaceIdiom == .pad ? "iPad" : "iPhone"
+        #endif
+    }
+
+    /// The user-facing device name; only sent inside an encrypted sync connection.
     static var name: String {
         #if os(macOS)
         Host.current().localizedName ?? "Mac"

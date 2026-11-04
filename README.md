@@ -8,7 +8,7 @@ In Greek myth, the Hesperides were nymphs who kept the golden apples, together w
 - **Unlocked by your master password only.** Without it, the file shows nothing: not your records, not their titles, not their URLs.
 - **Simple, documented crypto.** Argon2id and AES-256-GCM. The file format is specified in [docs/VAULT_FORMAT.md](docs/VAULT_FORMAT.md) and comes with test vectors.
 
-> Status: early development. The macOS app works; iOS is next. See [docs/DESIGN.md](docs/DESIGN.md).
+> Status: early development. The macOS and iOS apps work, including local-network sync between them. mSecure import is next. See [docs/DESIGN.md](docs/DESIGN.md).
 
 ## Developing
 

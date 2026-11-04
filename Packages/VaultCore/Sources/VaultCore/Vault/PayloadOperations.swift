@@ -3,6 +3,7 @@ import Foundation
 extension VaultPayload {
     /// How long a record stays in Recently Deleted before it becomes a tombstone.
     public static let trashRetention: TimeInterval = 30 * 24 * 3600
+    public static let trashRetentionDays = Int(trashRetention / 86400)
 
     public var activeRecords: [Record] { records.filter(\.isActive) }
     public var trashedRecords: [Record] { records.filter(\.isTrashed) }
@@ -38,27 +39,32 @@ extension VaultPayload {
         records[i].makeTombstone(at: now)
     }
 
-    /// Converts records trashed longer than `trashRetention` into tombstones. Returns true if anything changed.
+    /// Converts records trashed longer than `trashRetention` into tombstones dated exactly
+    /// `trashedAt + trashRetention` (an "expiry tombstone"; see `incomingWins`).
+    /// Returns true if anything changed.
     @discardableResult
     public mutating func purgeExpiredTrash(now: Date = .nowMilliseconds()) -> Bool {
         var changed = false
         for i in records.indices {
             if let trashed = records[i].trashedAt, !records[i].isTombstone,
                now.timeIntervalSince(trashed) >= Self.trashRetention {
-                records[i].makeTombstone(at: now)
+                records[i].makeTombstone(at: Self.expiryDate(trashedAt: trashed))
                 changed = true
             }
         }
         return changed
     }
 
-    /// Merges records from another payload, record by record (DESIGN.md §10):
-    /// newer `modifiedAt` wins; a tombstone wins over edits made before its deletion.
-    /// Settings stay local. Returns the number of records added or updated.
+    static func expiryDate(trashedAt: Date) -> Date {
+        Date(unixMilliseconds: trashedAt.unixMilliseconds + Int64(trashRetention * 1000))
+    }
+
+    /// Merges records from another payload, record by record (DESIGN.md §10). Settings stay
+    /// local. Returns the number of records added or updated.
     @discardableResult
     public mutating func merge(_ other: VaultPayload) -> Int {
         var changed = 0
-        var index = Dictionary(uniqueKeysWithValues: records.enumerated().map { ($1.id, $0) })
+        var index = Dictionary(records.enumerated().map { ($1.id, $0) }, uniquingKeysWith: { first, _ in first })
         for incoming in other.records {
             guard let i = index[incoming.id] else {
                 index[incoming.id] = records.count
@@ -66,8 +72,7 @@ extension VaultPayload {
                 changed += 1
                 continue
             }
-            let local = records[i]
-            if Self.incomingWins(local: local, incoming: incoming) {
+            if Self.incomingWins(local: records[i], incoming: incoming) {
                 records[i] = incoming
                 changed += 1
             }
@@ -75,20 +80,41 @@ extension VaultPayload {
         return changed
     }
 
+    /// The merge rule. It is symmetric, so every device picks the same winner:
+    /// - a tombstone beats a live record changed at or before its deletion, except that an
+    ///   *expiry* tombstone loses to a record that was restored or edited after it was trashed
+    ///   (on another device, while this one still had it in Recently Deleted);
+    /// - otherwise the newer `modifiedAt` wins;
+    /// - equal timestamps with different content: the greater JSON encoding wins.
     static func incomingWins(local: Record, incoming: Record) -> Bool {
         if local == incoming { return false }
-        if let localDeleted = local.deletedAt, incoming.deletedAt == nil {
-            return incoming.modifiedAt > localDeleted
-        }
-        if let incomingDeleted = incoming.deletedAt, local.deletedAt == nil {
-            return incomingDeleted >= local.modifiedAt
+        switch (local.isTombstone, incoming.isTombstone) {
+        case (true, false): return !tombstone(local, beats: incoming)
+        case (false, true): return tombstone(incoming, beats: local)
+        default: break
         }
         if incoming.modifiedAt != local.modifiedAt {
             return incoming.modifiedAt > local.modifiedAt
         }
-        // Same timestamp, different content: pick deterministically so every device converges.
         let a = (try? VaultFile.jsonEncoder.encode(incoming)) ?? Data()
         let b = (try? VaultFile.jsonEncoder.encode(local)) ?? Data()
-        return a.lexicographicallyPrecedes(b) == false && a != b
+        return b.lexicographicallyPrecedes(a)
+    }
+
+    private static func tombstone(_ tombstone: Record, beats live: Record) -> Bool {
+        guard let deletedAt = tombstone.deletedAt else { return false }
+        if tombstone.isExpiryTombstone, let trashedAt = tombstone.trashedAt,
+           live.trashedAt == nil, live.modifiedAt > trashedAt {
+            return false
+        }
+        return deletedAt >= live.modifiedAt
+    }
+}
+
+extension Record {
+    /// A tombstone created by trash expiry rather than by an explicit permanent delete.
+    var isExpiryTombstone: Bool {
+        guard let deletedAt, let trashedAt else { return false }
+        return deletedAt == VaultPayload.expiryDate(trashedAt: trashedAt)
     }
 }

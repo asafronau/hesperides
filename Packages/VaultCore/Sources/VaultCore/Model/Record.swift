@@ -99,7 +99,23 @@ public struct Record: Identifiable, Equatable, Hashable, Sendable, Codable {
         return false
     }
 
-    /// Turns the record into a tombstone: everything but identity and timestamps is wiped.
+    /// The record as it should be stored after editing: title trimmed, empty values of
+    /// template fields dropped (values of unknown fields are kept untouched), card numbers
+    /// reduced to digits.
+    public func normalizedForSave() -> Record {
+        var record = self
+        record.title = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        let templateFields = template.fields
+        let known = Set(templateFields.map(\.id))
+        record.fields = fields.filter { !known.contains($0.key) || !$0.value.isEmpty }
+        for field in templateFields where field.kind == .cardNumber {
+            if let value = record.fields[field.id] { record.fields[field.id] = value.filter(\.isNumber) }
+        }
+        return record
+    }
+
+    /// Turns the record into a tombstone: contents wiped; identity and timestamps
+    /// (including `trashedAt`, used by the merge rule) are kept.
     mutating func makeTombstone(at date: Date) {
         title = ""
         favorite = false

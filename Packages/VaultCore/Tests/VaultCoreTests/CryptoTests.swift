@@ -48,7 +48,9 @@ import Testing
     }
 
     /// Prints how long the default (production) parameters take on this machine.
-    @Test func defaultParametersTiming() throws {
+    /// Opt-in: HESPERIDES_BENCHMARK=1 swift test --filter defaultParametersTiming
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["HESPERIDES_BENCHMARK"] == "1"))
+    func defaultParametersTiming() throws {
         let start = ContinuousClock.now
         _ = try Argon2.deriveKey(password: Data("benchmark".utf8), parameters: .makeDefault())
         let elapsed = ContinuousClock.now - start
@@ -63,8 +65,7 @@ import Testing
         vault.payload.upsert(sampleLogin())
         let file = try vault.sealed()
 
-        #expect(file.prefix(4) == Data("HSPD".utf8))
-        #expect((file.count - 10) > 0)
+        #expect(file.prefix(4) == VaultFile.magic)
 
         let reopened = try UnlockedVault.open(file: file, password: "test password")
         #expect(reopened.payload == vault.payload)
@@ -85,7 +86,7 @@ import Testing
     @Test func payloadIsPaddedToKilobytes() throws {
         let vault = try makeVault()
         let parsed = try VaultFile.parse(try vault.sealed())
-        #expect(parsed.ciphertext.count % 1024 == 0)
+        #expect(parsed.ciphertext.count % VaultFile.paddingBlock == 0)
     }
 
     @Test func freshNonceEverySave() throws {
@@ -108,9 +109,9 @@ import Testing
         let parsed = try VaultFile.parse(file)
         // Flip a character inside the vault ID: still valid JSON + UUID, but authentication must fail.
         var tampered = file
-        let json = String(decoding: parsed.headerBytes.dropFirst(10), as: UTF8.self)
-        let idRange = json.range(of: parsed.header.vaultId.uuidString)!
-        let offset = 10 + json.utf8.distance(from: json.startIndex, to: idRange.lowerBound)
+        let json = String(decoding: parsed.headerBytes.dropFirst(VaultFile.prefixLength), as: UTF8.self)
+        let idRange = json.range(of: parsed.header.vaultID.uuidString)!
+        let offset = VaultFile.prefixLength + json.utf8.distance(from: json.startIndex, to: idRange.lowerBound)
         tampered[offset] = tampered[offset] == UInt8(ascii: "A") ? UInt8(ascii: "B") : UInt8(ascii: "A")
         #expect(throws: VaultError.wrongPasswordOrCorrupted) {
             try UnlockedVault.open(file: tampered, password: "test password")
@@ -148,7 +149,7 @@ import Testing
         let file = try vault.sealed()
         let parsed = try VaultFile.parse(file)
         // Re-seal a plaintext whose padding contains a non-zero byte, using the real key.
-        let key = try VaultFile.unwrap(parsed.header.keyWrap, kek: VaultFile.deriveKEK(password: "test password", parameters: parsed.header.kdf), vaultId: parsed.header.vaultId)
+        let key = try VaultFile.unwrap(parsed.header.keyWrap, kek: VaultFile.deriveKEK(password: "test password", parameters: parsed.header.kdf), vaultID: parsed.header.vaultID)
         var plain = VaultFile.pad(vault.payload.encoded())
         plain[plain.count - 1] = 0xFF
         let box = try AES.GCM.seal(plain, using: key, nonce: AES.GCM.Nonce(data: parsed.nonce), authenticating: parsed.headerBytes)
@@ -179,20 +180,40 @@ import Testing
         }
     }
 
-    @Test func rewrapMakesOldFileOpenWithNewPassword() throws {
+    @Test func changePasswordRotatesTheVaultKey() throws {
+        var vault = try makeVault(password: "old")
+        let oldSyncKey = vault.syncKey
+        let oldFile = try vault.sealed()
+        try vault.changePassword(current: "old", new: "new", kdf: fastKDF())
+        #expect(vault.syncKey != oldSyncKey)
+        // Someone who unwrapped the old key from an old copy cannot read new saves.
+        let old = try UnlockedVault.open(file: oldFile, password: "old")
+        #expect(throws: VaultError.payloadCorrupted) { try old.openSibling(file: try vault.sealed()) }
+    }
+
+    @Test func reencryptMovesOldFilesToTheNewPassword() throws {
         var vault = try makeVault(password: "old")
         vault.payload.upsert(sampleLogin(title: "Backed up"))
         let oldFile = try vault.sealed()
+        let previous = vault
         try vault.changePassword(current: "old", new: "new", kdf: fastKDF())
-        let rewrapped = try vault.rewrap(file: oldFile)
-        #expect(throws: VaultError.wrongPasswordOrCorrupted) { try UnlockedVault.open(file: rewrapped, password: "old") }
-        let opened = try UnlockedVault.open(file: rewrapped, password: "new")
+
+        #expect(throws: VaultError.payloadCorrupted) { try vault.reencrypt(file: oldFile) }  // needs the old key
+        let reencrypted = try vault.reencrypt(file: oldFile, previous: previous)
+        #expect(throws: VaultError.wrongPasswordOrCorrupted) { try UnlockedVault.open(file: reencrypted, password: "old") }
+        let opened = try UnlockedVault.open(file: reencrypted, password: "new")
         #expect(opened.payload.records.first?.title == "Backed up")
     }
 
-    @Test func rewrapRejectsOtherVaults() throws {
+    @Test func reencryptRejectsOtherVaults() throws {
         let a = try makeVault()
         let b = try makeVault()
-        #expect(throws: VaultError.vaultIDMismatch) { try a.rewrap(file: try b.sealed()) }
+        #expect(throws: VaultError.vaultIDMismatch) { try a.reencrypt(file: try b.sealed()) }
+    }
+
+    @Test func kdfUpperBoundsAreEnforced() throws {
+        let slow = KDFParameters(memoryKiB: KDFParameters.minimumMemoryKiB, iterations: KDFParameters.maximumIterations + 1,
+                                 parallelism: 1, salt: Data(repeating: 1, count: 16))
+        #expect(throws: VaultError.kdfParametersTooLarge) { try slow.validate() }
     }
 }

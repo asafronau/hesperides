@@ -3,12 +3,12 @@ import Foundation
 
 /// Argon2id parameters as stored in the vault header (VAULT_FORMAT.md §2–3).
 public struct KDFParameters: Codable, Equatable, Sendable {
-    public var alg: String
-    public var version: UInt32
-    public var memoryKiB: UInt32
-    public var iterations: UInt32
-    public var parallelism: UInt32
-    public var salt: Data
+    public let alg: String
+    public let version: UInt32
+    public let memoryKiB: UInt32
+    public let iterations: UInt32
+    public let parallelism: UInt32
+    public let salt: Data
 
     public static let algorithm = "argon2id"
     public static let argon2Version: UInt32 = 0x13
@@ -21,8 +21,12 @@ public struct KDFParameters: Codable, Equatable, Sendable {
     /// Minimums enforced on open, so an attacker cannot silently weaken a vault.
     public static let minimumMemoryKiB: UInt32 = 65_536
     public static let minimumIterations: UInt32 = 2
+    /// Maximums enforced on open, so a hostile file cannot hang or exhaust the device.
     public static let maximumMemoryKiB: UInt32 = 1_048_576
+    public static let maximumIterations: UInt32 = 64
+    public static let maximumParallelism: UInt32 = 64
     public static let minimumSaltLength = 16
+    public static let defaultSaltLength = 16
 
     public init(memoryKiB: UInt32, iterations: UInt32, parallelism: UInt32, salt: Data) {
         self.alg = Self.algorithm
@@ -39,7 +43,7 @@ public struct KDFParameters: Codable, Equatable, Sendable {
             memoryKiB: defaultMemoryKiB,
             iterations: defaultIterations,
             parallelism: defaultParallelism,
-            salt: random.bytes(count: 16)
+            salt: random.bytes(count: defaultSaltLength)
         )
     }
 
@@ -52,7 +56,10 @@ public struct KDFParameters: Codable, Equatable, Sendable {
               parallelism >= 1,
               salt.count >= Self.minimumSaltLength
         else { throw .kdfParametersTooWeak }
-        guard memoryKiB <= Self.maximumMemoryKiB, parallelism <= 64 else {
+        guard memoryKiB <= Self.maximumMemoryKiB,
+              iterations <= Self.maximumIterations,
+              parallelism <= Self.maximumParallelism
+        else {
             throw .kdfParametersTooLarge
         }
     }

@@ -3,12 +3,18 @@ import VaultCore
 
 /// Sync with your other devices on the same network, or add a new device.
 struct SyncView: View {
+    enum Mode: Hashable, Identifiable {
+        case sync, addDevice
+        var id: Self { self }
+    }
+
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
-    @State private var mode: Mode = .sync
-    @State private var appeared = false
+    @State private var mode: Mode
 
-    enum Mode: Hashable { case sync, addDevice }
+    init(initialMode: Mode) {
+        _mode = State(initialValue: initialMode)
+    }
 
     var body: some View {
         let sync = model.sync
@@ -26,33 +32,32 @@ struct SyncView: View {
             case .sync:
                 Section {
                     if sync.peers.isEmpty {
-                        HStack(spacing: 10) {
-                            ProgressView().controlSize(.small)
-                            Text("Looking for your devices…").foregroundStyle(.secondary)
-                        }
+                        SearchingRow(text: "Looking for your devices…")
                     }
                     ForEach(sync.peers) { peer in
                         Button {
                             Task { await sync.sync(with: peer) }
                         } label: {
-                            Label(peer.name, systemImage: "laptopcomputer.and.iphone")
+                            Label(peer.displayName, systemImage: "laptopcomputer.and.iphone")
                         }
-                        .disabled(isWorking)
+                        .disabled(sync.status.isWorking)
                     }
                 } header: {
                     Text("Devices with this vault")
                 } footer: {
-                    Text("Open Sync on the other device too. Only devices that hold this same vault can connect; everything stays on your local network and is encrypted.")
+                    Text("Open Sync on the other device too. This device appears there as “\(sync.ownDisplayName)”. Only devices that hold this vault with the same master password can connect, and only over your local network.")
                 }
             case .addDevice:
                 Section {
                     if let code = sync.pairingCode {
                         VStack(spacing: 8) {
-                            Text(code.prefix(3) + " " + code.suffix(3))
-                                .font(.system(size: 40, weight: .semibold, design: .monospaced))
-                                .textSelection(.enabled)
-                                .accessibilityLabel("Pairing code \(code.map(String.init).joined(separator: " "))")
-                            Text("On the new device, choose “Set Up from Another Device” and enter this code.")
+                            Text(code)
+                                .font(.system(size: 30, weight: .semibold, design: .monospaced))
+                                .minimumScaleFactor(0.5)
+                                .lineLimit(1)
+                                .accessibilityLabel("Pairing code")
+                                .accessibilityValue(code.map(String.init).joined(separator: " "))
+                            Text("On the new device, choose “Set Up from Another Device”, pick “\(sync.ownDisplayName)” and enter this code.")
                                 .font(.callout)
                                 .foregroundStyle(.secondary)
                                 .multilineTextAlignment(.center)
@@ -61,51 +66,24 @@ struct SyncView: View {
                         .padding(.vertical, 8)
                     }
                 } footer: {
-                    Text("The new device receives the encrypted vault and still needs your master password to open it. The code works once.")
+                    Text("The new device receives the encrypted vault and still needs your master password to open it. The code works once and expires in 3 minutes.")
                 }
             }
 
-            if let message = statusMessage {
-                Section {
-                    Label(message.text, systemImage: message.icon)
-                        .foregroundStyle(message.color)
-                }
+            if let message = SyncStatusMessage(sync.status) {
+                Section { message }
             }
         }
         .formStyle(.grouped)
         .sheetChrome("Sync", cancelTitle: "Done", onCancel: { dismiss() })
-        .macSheetWidth(440)
-        #if os(macOS)
-        .frame(minHeight: 360)
-        #endif
-        .onAppear {
-            mode = model.syncSheetMode
-            appeared = true
-            start(mode)
+        .macSheetSize(width: 460, minHeight: 380)
+        .task(id: mode) {
+            switch mode {
+            case .sync: sync.startSync()
+            case .addDevice: sync.startPairingOffer()
+            }
         }
-        .onChange(of: mode) { _, newMode in if appeared { start(newMode) } }
         .onDisappear { sync.reset() }
-    }
-
-    private var isWorking: Bool {
-        if case .working = model.sync.status { return true }
-        return false
-    }
-
-    private func start(_ mode: Mode) {
-        switch mode {
-        case .sync: model.sync.startSync()
-        case .addDevice: model.sync.startPairingOffer()
-        }
-    }
-
-    private var statusMessage: (text: String, icon: String, color: Color)? {
-        switch model.sync.status {
-        case .idle, .waiting: nil
-        case .working(let text): (text, "arrow.triangle.2.circlepath", .secondary)
-        case .succeeded(let text): (text, "checkmark.circle.fill", .green)
-        case .failed(let text): (text, "exclamationmark.triangle.fill", .orange)
-        }
     }
 }
 
@@ -121,17 +99,14 @@ struct JoinVaultView: View {
         Form {
             Section {
                 if sync.peers.isEmpty {
-                    HStack(spacing: 10) {
-                        ProgressView().controlSize(.small)
-                        Text("Looking for devices…").foregroundStyle(.secondary)
-                    }
+                    SearchingRow(text: "Looking for devices…")
                 }
                 ForEach(sync.peers) { peer in
                     Button {
                         selected = peer
                     } label: {
                         HStack {
-                            Label(peer.name, systemImage: "laptopcomputer.and.iphone")
+                            Label(peer.displayName, systemImage: "laptopcomputer.and.iphone")
                             Spacer()
                             if selected == peer { Image(systemName: "checkmark") }
                         }
@@ -140,45 +115,66 @@ struct JoinVaultView: View {
             } header: {
                 Text("Devices offering a vault")
             } footer: {
-                Text("On the device that has your vault, open Sync → Add a Device.")
+                Text("On the device that has your vault, open Sync → Add a Device. Pick the device whose name matches the one shown there. Your current vault on this device, if any, is replaced (it stays in its backups).")
             }
 
             Section("Pairing code") {
-                TextField("6-digit code", text: $code)
+                TextField("XXXX-XXXX-XXXX", text: $code)
                     .font(.title3.monospaced())
-                    .plainEntry()
+                    .autocorrectionDisabled()
                     #if os(iOS)
-                    .keyboardType(.numberPad)
+                    .textInputAutocapitalization(.characters)
                     #endif
-                    .onChange(of: code) { _, new in code = String(new.filter(\.isNumber).prefix(6)) }
             }
 
-            if case .failed(let message) = sync.status {
-                Section { Label(message, systemImage: "exclamationmark.triangle.fill").foregroundStyle(.orange) }
-            } else if case .working(let message) = sync.status {
-                Section { Label(message, systemImage: "arrow.down.circle") }
+            if let message = SyncStatusMessage(sync.status) {
+                Section { message }
             }
         }
         .formStyle(.grouped)
         .sheetChrome("Set Up from Another Device", onCancel: { dismiss() },
-                     confirmTitle: "Receive", canConfirm: selected != nil && code.count == 6,
-                     working: isWorking) {
+                     confirmTitle: "Receive",
+                     canConfirm: selected != nil && SyncCrypto.normalizePairingCode(code) != nil,
+                     working: sync.status.isWorking) {
             guard let selected else { return }
             Task {
                 await sync.join(selected, code: code)
                 if case .succeeded = sync.status { dismiss() }
             }
         }
-        .macSheetWidth(440)
-        #if os(macOS)
-        .frame(minHeight: 360)
-        #endif
+        .macSheetSize(width: 460, minHeight: 380)
         .onAppear { sync.startLookingForPairingOffers() }
-        .onDisappear { if model.phase == .needsSetup { sync.reset() } }
+        .onDisappear { sync.stop() }
+    }
+}
+
+private struct SearchingRow: View {
+    let text: String
+
+    var body: some View {
+        HStack(spacing: 10) {
+            ProgressView().controlSize(.small)
+            Text(text).foregroundStyle(.secondary)
+        }
+    }
+}
+
+/// The coordinator's status as a row, or nil when there is nothing to show.
+private struct SyncStatusMessage: View {
+    let text: String
+    let icon: String
+    let color: Color
+
+    init?(_ status: SyncCoordinator.Status) {
+        switch status {
+        case .idle, .waiting: return nil
+        case .working(let text): (self.text, icon, color) = (text, "arrow.triangle.2.circlepath", .secondary)
+        case .succeeded(let text): (self.text, icon, color) = (text, "checkmark.circle.fill", .green)
+        case .failed(let text): (self.text, icon, color) = (text, "exclamationmark.triangle.fill", .orange)
+        }
     }
 
-    private var isWorking: Bool {
-        if case .working = model.sync.status { return true }
-        return false
+    var body: some View {
+        Label(text, systemImage: icon).foregroundStyle(color)
     }
 }

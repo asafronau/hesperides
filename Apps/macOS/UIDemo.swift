@@ -78,8 +78,7 @@ enum UIDemo {
         for title in ["Demo Bank", "Demo Email", "Demo Wi-Fi"] {
             model.saveRecord(Record(template: Templates.login, title: title, fields: ["username": "jane@example.com", "password": "fake-\(title.count)"]), isNew: true)
         }
-        model.syncSheetMode = .addDevice
-        model.showSync = true
+        model.syncSheet = .addDevice
         var paired = false
         var addedAfterPairing = false
         while true {
@@ -89,12 +88,11 @@ enum UIDemo {
             if !paired, status.contains("succeeded") {
                 paired = true
                 snap("sync-paired")
-                model.showSync = false
+                model.syncSheet = nil
                 await pause(1)
                 model.saveRecord(Record(template: Templates.note, title: "Added on Mac after pairing", fields: ["notes": "fake"]), isNew: true)
                 addedAfterPairing = true
-                model.syncSheetMode = .sync
-                model.showSync = true
+                model.syncSheet = .sync
             }
             let titles = model.payload?.activeRecords.map(\.title).sorted().joined(separator: "|") ?? "-"
             let report = """
@@ -102,7 +100,8 @@ enum UIDemo {
             status=\(status)
             code=\(model.sync.pairingCode ?? "-")
             paired=\(paired) addedAfterPairing=\(addedAfterPairing)
-            peers=\(model.sync.peers.map(\.name).joined(separator: ","))
+            peers=\(model.sync.peers.map(\.displayName).joined(separator: ","))
+            me=\(model.sync.ownDisplayName)
             titles=\(titles)
             """
             try? report.write(to: out.appending(path: "sync-host.txt"), atomically: true, encoding: .utf8)

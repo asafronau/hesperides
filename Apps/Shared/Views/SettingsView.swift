@@ -90,7 +90,7 @@ private struct SecuritySection: View {
         } header: {
             Text("Security")
         } footer: {
-            Text("Changing the master password also re-encrypts the automatic backups. Copies you exported earlier keep the password they were exported with.")
+            Text("Changing the master password also changes the encryption key and re-encrypts the automatic backups, so old copies cannot read anything new. Sync first: afterwards, add your other devices again (Sync → Add a Device). Copies you exported earlier keep their old password.")
         }
         .sheet(isPresented: $showChange) { ChangePasswordView() }
     }
@@ -103,13 +103,14 @@ private struct BackupSection: View {
     @State private var importing = false
     @State private var pendingImport: Data?
     @State private var showBackups = false
+    @State private var backupCount = 0
 
     var body: some View {
         Section {
             LabeledContent("Encrypted copy") {
                 Button("Export…") {
                     do {
-                        exportDocument = VaultDocument(data: try model.exportData())
+                        exportDocument = VaultDocument(data: try model.sealedVault())
                         exporting = true
                     } catch {
                         model.alertMessage = error.localizedDescription
@@ -120,7 +121,7 @@ private struct BackupSection: View {
                 Button("Import…") { importing = true }
                     .disabled(model.isReadOnly)
             }
-            LabeledContent("Automatic backups (\(model.repository.listBackups().count))") {
+            LabeledContent("Automatic backups (\(backupCount))") {
                 Button("Restore…") { showBackups = true }
             }
         } header: {
@@ -148,6 +149,7 @@ private struct BackupSection: View {
             if let data = pendingImport { ImportPasswordView(file: data) }
         }
         .sheet(isPresented: $showBackups) { BackupsView() }
+        .onAppear { backupCount = model.repository.listBackups().count }
     }
 }
 
@@ -195,7 +197,7 @@ struct ChangePasswordView: View {
         .formStyle(.grouped)
         .sheetChrome("Change Master Password", onCancel: { dismiss() },
                      confirmTitle: "Change", canConfirm: canChange, working: working, onConfirm: change)
-        .macSheetWidth(400)
+        .macSheetSize(width: 400)
         .disabled(working)
     }
 
@@ -207,7 +209,7 @@ struct ChangePasswordView: View {
             defer { working = false }
             do {
                 try await model.changePassword(current: current, new: new)
-                model.showToast("Master password changed.")
+                model.showToast("Master password changed. Add your other devices again to keep syncing.")
                 dismiss()
             } catch VaultError.wrongPasswordOrCorrupted {
                 error = "The current master password is incorrect."
@@ -242,7 +244,7 @@ private struct ImportPasswordView: View {
         .formStyle(.grouped)
         .sheetChrome("Import and Merge", onCancel: { dismiss() },
                      confirmTitle: "Import", canConfirm: !password.isEmpty, working: working, onConfirm: importFile)
-        .macSheetWidth(420)
+        .macSheetSize(width: 420)
     }
 
     private func importFile() {
@@ -256,7 +258,7 @@ private struct ImportPasswordView: View {
                 model.showToast("Imported \(changed) item\(changed == 1 ? "" : "s").")
                 dismiss()
             } catch {
-                self.error = (error as? VaultError)?.errorDescription ?? error.localizedDescription
+                self.error = error.localizedDescription
             }
         }
     }

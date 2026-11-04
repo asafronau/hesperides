@@ -1,3 +1,19 @@
+# Info.plist keys shared by both apps (YAML anchor, merged with `<<:` below).
+x-sharedInfo: &sharedInfo
+  NSLocalNetworkUsageDescription: Hesperides uses the local network only to sync your encrypted vault between your own devices.
+  NSBonjourServices: [_hesperides._tcp]
+  UTExportedTypeDeclarations:
+    - UTTypeIdentifier: org.hesperides.vault
+      UTTypeDescription: Hesperides Vault
+      UTTypeConformsTo: [public.data]
+      UTTypeTagSpecification:
+        public.filename-extension: [hesp]
+  CFBundleDocumentTypes:
+    - CFBundleTypeName: Hesperides Vault
+      CFBundleTypeRole: Viewer
+      LSHandlerRank: Owner
+      LSItemContentTypes: [org.hesperides.vault]
+
 name: Hesperides
 options:
   deploymentTarget:
@@ -32,6 +48,7 @@ targets:
     info:
       path: Apps/macOS/Info.plist
       properties:
+        <<: *sharedInfo
         CFBundleDisplayName: Hesperides
         CFBundleName: Hesperides
         CFBundleShortVersionString: $(MARKETING_VERSION)
@@ -39,19 +56,6 @@ targets:
         LSApplicationCategoryType: public.app-category.productivity
         LSMinimumSystemVersion: $(MACOSX_DEPLOYMENT_TARGET)
         NSHumanReadableCopyright: "GPL-3.0"
-        NSLocalNetworkUsageDescription: Hesperides uses the local network only to sync your encrypted vault between your own devices.
-        NSBonjourServices: [_hesperides._tcp]
-        UTExportedTypeDeclarations:
-          - UTTypeIdentifier: org.hesperides.vault
-            UTTypeDescription: Hesperides Vault
-            UTTypeConformsTo: [public.data]
-            UTTypeTagSpecification:
-              public.filename-extension: [hesp]
-        CFBundleDocumentTypes:
-          - CFBundleTypeName: Hesperides Vault
-            CFBundleTypeRole: Viewer
-            LSHandlerRank: Owner
-            LSItemContentTypes: [org.hesperides.vault]
     settings:
       base:
         PRODUCT_NAME: Hesperides
@@ -71,6 +75,7 @@ targets:
     info:
       path: Apps/iOS/Info.plist
       properties:
+        <<: *sharedInfo
         CFBundleDisplayName: Hesperides
         CFBundleName: Hesperides
         CFBundleShortVersionString: $(MARKETING_VERSION)
@@ -81,19 +86,6 @@ targets:
           UIApplicationSupportsMultipleScenes: false
         UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait, UIInterfaceOrientationLandscapeLeft, UIInterfaceOrientationLandscapeRight]
         UISupportedInterfaceOrientations~ipad: [UIInterfaceOrientationPortrait, UIInterfaceOrientationPortraitUpsideDown, UIInterfaceOrientationLandscapeLeft, UIInterfaceOrientationLandscapeRight]
-        NSLocalNetworkUsageDescription: Hesperides uses the local network only to sync your encrypted vault between your own devices.
-        NSBonjourServices: [_hesperides._tcp]
-        UTExportedTypeDeclarations:
-          - UTTypeIdentifier: org.hesperides.vault
-            UTTypeDescription: Hesperides Vault
-            UTTypeConformsTo: [public.data]
-            UTTypeTagSpecification:
-              public.filename-extension: [hesp]
-        CFBundleDocumentTypes:
-          - CFBundleTypeName: Hesperides Vault
-            CFBundleTypeRole: Viewer
-            LSHandlerRank: Owner
-            LSItemContentTypes: [org.hesperides.vault]
     settings:
       base:
         PRODUCT_NAME: Hesperides

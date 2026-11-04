@@ -38,16 +38,15 @@ import Testing
         for i in 1...20 { try repo.write(data, now: lastDay.addingTimeInterval(Double(i) * 60)) }
 
         let backups = repo.listBackups()
-        // A backup is stamped with the time of the save that created it, so backups exist for days 1–4:
-        // the 10 latest (all on day 4) plus the newest of days 1–3.
-        #expect(backups.count <= VaultRepository.keepLatest + VaultRepository.keepDailyForDays)
-        #expect(backups.count > VaultRepository.keepLatest)
+        // A backup is stamped with the save that created it, so saves on days 1–4 produced
+        // backups (day 0's save had nothing to back up). Kept: the 10 latest (all on day 4)
+        // plus the newest of days 1–3.
         let days = Set(backups.map { Calendar.current.startOfDay(for: $0.date) })
         #expect(days.count == 4)
         #expect(backups.count == VaultRepository.keepLatest + 3)
     }
 
-    @Test func rewrapBackupsAfterPasswordChange() throws {
+    @Test func reencryptBackupsAfterPasswordChange() throws {
         let repo = VaultRepository(directory: tempDirectory())
         defer { try? FileManager.default.removeItem(at: repo.directory) }
         var vault = try makeVault(password: "old")
@@ -55,22 +54,33 @@ import Testing
         try repo.write(try vault.sealed(), now: t0)
         vault.payload.upsert(sampleLogin())
         try repo.write(try vault.sealed(), now: t0.addingTimeInterval(1))
+        try repo.write(try vault.sealed(), now: t0.addingTimeInterval(2))
 
-        // A backup belonging to a different vault must be left untouched.
+        // A damaged backup of this vault, and a backup belonging to another vault.
+        let damagedURL = repo.backupsDirectory.appending(path: "vault-2.hesp.bak")
+        var damaged = try vault.sealed()
+        damaged[damaged.count - 1] ^= 0xFF
+        try damaged.write(to: damagedURL)
         let foreign = try makeVault(password: "other").sealed()
         let foreignURL = repo.backupsDirectory.appending(path: "vault-1.hesp.bak")
         try foreign.write(to: foreignURL)
 
+        let previous = vault
         try vault.changePassword(current: "old", new: "new", kdf: fastKDF())
-        try repo.write(try vault.sealed(), now: t0.addingTimeInterval(2))
-        try repo.rewrapBackups(using: vault)
+        let deleted = repo.reencryptBackups(for: vault, previous: previous)
+        try repo.write(try vault.sealed(), backupCurrent: false, now: t0.addingTimeInterval(3))
 
-        for backup in repo.listBackups() where backup.url.lastPathComponent != foreignURL.lastPathComponent {
+        #expect(deleted == 1)
+        #expect(!FileManager.default.fileExists(atPath: damagedURL.path))
+        #expect(try Data(contentsOf: foreignURL) == foreign)
+        let own = repo.listBackups().filter { $0.url.lastPathComponent != foreignURL.lastPathComponent }
+        #expect(own.count == 2)
+        for backup in own {
             let data = try repo.readBackup(backup)
             #expect(throws: VaultError.wrongPasswordOrCorrupted) { try UnlockedVault.open(file: data, password: "old") }
             _ = try UnlockedVault.open(file: data, password: "new")
         }
-        #expect(try Data(contentsOf: foreignURL) == foreign)
+        #expect(throws: VaultError.wrongPasswordOrCorrupted) { try UnlockedVault.open(file: try repo.readVault(), password: "old") }
     }
 
     @Test func replaceRefusesNonVaults() throws {

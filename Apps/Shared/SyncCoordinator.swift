@@ -1,10 +1,11 @@
+import CryptoKit
 import Foundation
 import Network
 import Observation
 import VaultCore
 
 /// Drives local-network sync and pairing for the UI (DESIGN.md §10). Nothing listens unless
-/// the Sync sheet (or the pairing screen) is open.
+/// the Sync sheet (or the pairing screen) is open, and everything stops when the vault locks.
 @Observable
 final class SyncCoordinator {
     enum Status: Equatable {
@@ -13,6 +14,8 @@ final class SyncCoordinator {
         case working(String)
         case succeeded(String)
         case failed(String)
+
+        var isWorking: Bool { if case .working = self { true } else { false } }
     }
 
     private(set) var status: Status = .idle
@@ -21,54 +24,50 @@ final class SyncCoordinator {
     /// Code to show while this device offers pairing.
     private(set) var pairingCode: String?
 
+    /// How this device appears to others, e.g. "Mac · 3F9A".
+    var ownDisplayName: String { "\(DeviceInfo.kind) · \(instanceID.prefix(4).uppercased())" }
+
+    static let maxPairingFailures = 3
+    static let pairingWindow: Duration = .seconds(180)
+
     @ObservationIgnored private weak var model: AppModel?
     @ObservationIgnored private var listener: SyncListener?
     @ObservationIgnored private var browser: SyncBrowser?
     @ObservationIgnored private var pairingFailures = 0
-    /// Distinguishes this app instance from peers with the same device name.
-    @ObservationIgnored private let instanceID = UUID().uuidString.prefix(8).lowercased()
-
-    static let maxPairingFailures = 3
+    /// Pairing connections are handled one after another, so every attempt is counted before
+    /// the next one is tried. (They are queued, not dropped: Network.framework races IPv4 and
+    /// IPv6, so one honest join can open two connections.)
+    @ObservationIgnored private var pairingQueue: Task<Void, Never>?
+    @ObservationIgnored private var pairingExpiry: Task<Void, Never>?
+    /// Distinguishes this app instance from other devices (and from itself) on the network.
+    @ObservationIgnored private let instanceID = UUID().uuidString.replacingOccurrences(of: "-", with: "").prefix(12).lowercased()
 
     func attach(_ model: AppModel) { self.model = model }
 
     // MARK: - Sync between devices that hold the vault
 
-    /// Starts advertising and browsing for devices with the same vault.
+    /// Advertises this device and browses for devices with the same vault.
     func startSync() {
-        guard let model, let vault = model.vault else { return }
-        stop()
+        guard let vault = model?.vault else { return }
         let key = vault.syncKey
-        let tag = SyncCrypto.advertisementTag(syncKey: key)
-        do {
-            listener = try SyncListener(
-                psk: key,
-                serviceName: DeviceInfo.name,
-                txt: ["mode": "sync", "tag": tag, "id": String(instanceID)]
-            ) { [weak self] connection in
-                Task { @MainActor in await self?.handleIncomingSync(connection) }
-            }
-            Task {
-                do { try await listener?.start() } catch { status = .failed(error.localizedDescription) }
-            }
-        } catch {
-            status = .failed(error.localizedDescription)
+        let advertisement = SyncAdvertisement.sync(syncKey: key, instance: String(instanceID), kind: DeviceInfo.kind)
+        listen(psk: key, advertisement: advertisement) { [weak self] connection in
+            await self?.handleIncomingSync(connection)
         }
-        startBrowsing { $0["mode"] == "sync" && $0["tag"] == tag }
-        status = .waiting
+        startBrowsing { $0.belongs(toVaultWith: key) }
     }
 
     /// Syncs with a peer (this device initiates).
     func sync(with peer: SyncBrowser.Peer) async {
         guard let model, let vault = model.vault else { return }
-        status = .working("Syncing with \(peer.name)…")
+        status = .working("Syncing with \(peer.displayName)…")
         let connection = SyncConnection(endpoint: peer.endpoint, psk: vault.syncKey)
         defer { connection.close() }
         do {
             try await connection.open()
-            let reply = try await SyncProtocol.initiateSync(on: connection, file: model.syncFile(), device: DeviceInfo.name)
-            let outcome = try model.mergeFromPeer(file: reply.file)
-            status = .succeeded(Self.summary(outcome, peer: peer.name))
+            let reply = try await SyncProtocol.initiateSync(on: connection, file: model.sealedVault(), device: DeviceInfo.name)
+            let changed = try model.mergeFromPeer(file: reply.file)
+            status = .succeeded(Self.summary(changed: changed, peer: reply.device ?? peer.displayName))
         } catch {
             status = .failed(error.localizedDescription)
         }
@@ -76,113 +75,131 @@ final class SyncCoordinator {
 
     private func handleIncomingSync(_ connection: SyncConnection) async {
         defer { connection.close() }
+        let result = ResponderResult()
         do {
             try await connection.open()
-            let box = PeerNameBox()
             try await SyncProtocol.respondToSync(on: connection, device: DeviceInfo.name) { [weak self] file, peer in
                 try await MainActor.run {
                     guard let model = self?.model else { throw VaultError.io("The vault is locked.") }
-                    box.outcome = try model.mergeFromPeer(file: file)
-                    box.name = peer
-                    return try model.syncFile()
+                    result.changed = try model.mergeFromPeer(file: file)
+                    result.peer = peer
+                    return try model.sealedVault()
                 }
             }
-            if let outcome = box.outcome {
-                status = .succeeded(Self.summary(outcome, peer: box.name ?? "another device"))
+            if let changed = result.changed {
+                status = .succeeded(Self.summary(changed: changed, peer: result.peer ?? "another device"))
             }
         } catch {
             status = .failed(error.localizedDescription)
         }
     }
 
-    private static func summary(_ outcome: UnlockedVault.SyncOutcome, peer: String) -> String {
-        var text = outcome.recordsChanged == 0
+    private static func summary(changed: Int, peer: String) -> String {
+        changed == 0
             ? "Up to date with \(peer)."
-            : "Synced with \(peer): \(outcome.recordsChanged) item\(outcome.recordsChanged == 1 ? "" : "s") updated."
-        if outcome.adoptedNewerPassword {
-            text += " The master password was changed on another device; use the new one next time you unlock."
-        }
-        return text
+            : "Synced with \(peer): \(changed) item\(changed == 1 ? "" : "s") updated."
     }
 
     // MARK: - Pairing a new device
 
-    /// Existing device: offers the vault to a new device that enters the shown code.
+    /// Existing device: offers the vault to a new device that enters the shown code, for a
+    /// limited time, to one device, with a limited number of wrong attempts.
     func startPairingOffer() {
-        guard let model, model.vault != nil else { return }
-        stop()
+        guard model?.vault != nil else { return }
         let code = SyncCrypto.makePairingCode()
+        guard let key = SyncCrypto.pairingKey(code: code) else { return }
+        listen(psk: key, advertisement: .pairing(instance: String(instanceID), kind: DeviceInfo.kind)) { [weak self] connection in
+            self?.enqueuePairingRequest(connection)
+        }
         pairingCode = code
         pairingFailures = 0
-        do {
-            listener = try SyncListener(
-                psk: SyncCrypto.pairingKey(code: code),
-                serviceName: DeviceInfo.name,
-                txt: ["mode": "pair", "id": String(instanceID)]
-            ) { [weak self] connection in
-                Task { @MainActor in await self?.handlePairingRequest(connection) }
-            }
-            Task {
-                do { try await listener?.start() } catch { status = .failed(error.localizedDescription) }
-            }
-            status = .waiting
-        } catch {
-            status = .failed(error.localizedDescription)
+        pairingExpiry = Task { [weak self] in
+            try? await Task.sleep(for: Self.pairingWindow)
+            guard !Task.isCancelled, let self, self.pairingCode == code else { return }
+            self.stop()
+            self.status = .failed("The pairing code expired. Start again to get a new one.")
+        }
+    }
+
+    private func enqueuePairingRequest(_ connection: SyncConnection) {
+        let previous = pairingQueue
+        pairingQueue = Task { [weak self] in
+            await previous?.value
+            await self?.handlePairingRequest(connection)
         }
     }
 
     private func handlePairingRequest(_ connection: SyncConnection) async {
         defer { connection.close() }
-        guard let model, pairingCode != nil else { return }
+        guard let model, pairingCode != nil else { return }  // stopped meanwhile
         do {
-            try await connection.open()
-            let joiner = try await SyncProtocol.answerPairing(on: connection, device: DeviceInfo.name, file: model.syncFile())
+            try await connection.open(timeout: .seconds(10))
+            let joiner = try await SyncProtocol.answerPairing(on: connection, device: DeviceInfo.name, file: model.sealedVault())
             stop()  // single use
             status = .succeeded("Sent the vault to \(joiner ?? "the new device"). Unlock it there with your master password.")
-        } catch {
-            // Most likely a wrong code (TLS handshake failure). Limit guesses.
+        } catch SyncError.handshakeFailed, SyncError.protocolViolation {
+            // A wrong code (or a peer speaking nonsense). Closed or raced connections don't count.
+            guard pairingCode != nil else { return }
             pairingFailures += 1
             if pairingFailures >= Self.maxPairingFailures {
                 stop()
                 status = .failed("Pairing stopped after \(Self.maxPairingFailures) failed attempts. Start again to get a new code.")
             }
+        } catch {
+            // Connection closed, timed out or cancelled: not a guess.
         }
     }
 
     /// New device: looks for devices offering pairing.
     func startLookingForPairingOffers() {
         stop()
-        startBrowsing { $0["mode"] == "pair" }
         status = .waiting
+        startBrowsing { $0.mode == .pair }
     }
 
     /// New device: fetches the vault from `peer` using the code shown there.
     func join(_ peer: SyncBrowser.Peer, code: String) async {
         guard let model else { return }
-        status = .working("Receiving the vault from \(peer.name)…")
-        let connection = SyncConnection(endpoint: peer.endpoint, psk: SyncCrypto.pairingKey(code: code))
+        guard let key = SyncCrypto.pairingKey(code: code) else {
+            status = .failed("Enter the full code shown on the other device.")
+            return
+        }
+        status = .working("Receiving the vault from \(peer.displayName)…")
+        let connection = SyncConnection(endpoint: peer.endpoint, psk: key)
         defer { connection.close() }
+        let file: Data
         do {
             try await connection.open(timeout: .seconds(10))
-            let file = try await SyncProtocol.requestPairing(on: connection, device: DeviceInfo.name)
+            file = try await SyncProtocol.requestPairing(on: connection, device: DeviceInfo.name)
+        } catch SyncError.handshakeFailed, SyncError.timedOut {
+            status = .failed("Wrong code, or the other device stopped offering its vault.")
+            return
+        } catch {
+            status = .failed(error.localizedDescription)
+            return
+        }
+        do {
             stop()
             try model.replaceVault(with: file)
             status = .succeeded("Vault received. Unlock it with your master password.")
         } catch {
-            status = .failed("Could not receive the vault. Check the code and try again.")
+            status = .failed("Could not save the received vault: \(error.localizedDescription)")
         }
     }
 
     // MARK: - Lifecycle
 
     func stop() {
+        pairingExpiry?.cancel()
+        pairingExpiry = nil
+        pairingQueue = nil
         listener?.stop()
         listener = nil
         browser?.stop()
         browser = nil
         peers = []
         pairingCode = nil
-        if case .waiting = status { status = .idle }
+        if status == .waiting { status = .idle }
     }
 
     func reset() {
@@ -190,18 +207,57 @@ final class SyncCoordinator {
         status = .idle
     }
 
-    private func startBrowsing(filter: @escaping @Sendable ([String: String]) -> Bool) {
-        let ownID = String(instanceID)
-        browser = SyncBrowser { [weak self] found in
-            let matching = found.filter { $0.txt["id"] != ownID && filter($0.txt) }
-            Task { @MainActor in self?.peers = matching }
+    /// Replaces any current listener with one for `psk`, and reports its failures — unless it
+    /// has been replaced or stopped by then.
+    private func listen(psk: SymmetricKey, advertisement: SyncAdvertisement, onConnection: @escaping @MainActor @Sendable (SyncConnection) async -> Void) {
+        stop()
+        status = .waiting
+        do {
+            let created = try SyncListener(
+                psk: psk,
+                advertisement: advertisement,
+                onFailure: { [weak self] error in
+                    Task { @MainActor in self?.listenerFailed(error) }
+                },
+                onConnection: { connection in
+                    Task { @MainActor in await onConnection(connection) }
+                }
+            )
+            listener = created
+            Task {
+                do {
+                    try await created.start()
+                } catch {
+                    if listener === created { listenerFailed(error) }
+                }
+            }
+        } catch {
+            status = .failed(error.localizedDescription)
         }
+    }
+
+    private func listenerFailed(_ error: Error) {
+        stop()
+        status = .failed("Stopped listening for other devices: \(error.localizedDescription)")
+    }
+
+    private func startBrowsing(filter: @escaping @Sendable (SyncAdvertisement) -> Bool) {
+        let ownID = String(instanceID)
+        browser = SyncBrowser(
+            onChange: { [weak self] found in
+                let matching = found.filter { $0.advertisement.instance != ownID && filter($0.advertisement) }
+                Task { @MainActor in self?.peers = matching }
+            },
+            onFailure: { [weak self] error in
+                Task { @MainActor in self?.status = .failed("Could not look for devices: \(error.localizedDescription)") }
+            }
+        )
         browser?.start()
     }
 }
 
 /// Carries results out of the responder's merge callback.
-private final class PeerNameBox: @unchecked Sendable {
-    var name: String?
-    var outcome: UnlockedVault.SyncOutcome?
+private final class ResponderResult: @unchecked Sendable {
+    var peer: String?
+    var changed: Int?
 }

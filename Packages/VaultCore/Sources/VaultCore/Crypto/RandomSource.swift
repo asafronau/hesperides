@@ -20,13 +20,13 @@ public struct SystemRandomSource: RandomSource {
 }
 
 /// Replays fixed byte strings in order. For tests only.
-public final class FixedRandomSource: RandomSource, @unchecked Sendable {
+final class FixedRandomSource: RandomSource, @unchecked Sendable {
     private var chunks: [Data]
     private let lock = NSLock()
 
-    public init(_ chunks: [Data]) { self.chunks = chunks }
+    init(_ chunks: [Data]) { self.chunks = chunks }
 
-    public func bytes(count: Int) -> Data {
+    func bytes(count: Int) -> Data {
         lock.lock(); defer { lock.unlock() }
         precondition(!chunks.isEmpty, "FixedRandomSource exhausted")
         let next = chunks.removeFirst()

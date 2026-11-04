@@ -43,6 +43,8 @@ struct AppCommands: Commands {
             }
         }
         CommandMenu("Vault") {
+            Button("Sync…") { model.syncSheet = .sync }
+                .disabled(model.phase != .unlocked)
             Button("Password Generator…") { model.showGenerator = true }
                 .keyboardShortcut("g", modifiers: [.command, .shift])
                 .disabled(model.phase != .unlocked)
@@ -79,6 +81,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         for name in [NSWorkspace.willSleepNotification, NSWorkspace.screensDidSleepNotification, NSWorkspace.sessionDidResignActiveNotification] {
             observers.append((workspace, workspace.addObserver(forName: name, object: nil, queue: .main, using: lockNow)))
         }
+        // Re-check auto-lock as soon as the app comes back to the front.
+        let app = NotificationCenter.default
+        observers.append((app, app.addObserver(forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.model?.checkInactivity() }
+        }))
         let distributed = DistributedNotificationCenter.default()
         observers.append((distributed, distributed.addObserver(forName: Notification.Name("com.apple.screenIsLocked"), object: nil, queue: .main, using: lockNow)))
     }

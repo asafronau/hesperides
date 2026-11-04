@@ -4,84 +4,45 @@ import Network
 import Testing
 @testable import VaultCore
 
-@Suite struct SyncMergeTests {
-    /// Two devices holding the same vault (as after pairing).
-    func twoDevices() throws -> (UnlockedVault, UnlockedVault) {
+@Suite struct SyncCryptoTests {
+    @Test func syncKeysMatchAcrossDevicesAndDifferAcrossVaults() throws {
         let a = try makeVault(password: "pw")
         let b = try UnlockedVault.open(file: try a.sealed(), password: "pw")
-        return (a, b)
-    }
-
-    @Test func devicesConverge() throws {
-        var (a, b) = try twoDevices()
-        a.payload.upsert(sampleLogin(title: "From A"))
-        b.payload.upsert(sampleLogin(title: "From B"))
-
-        // Initiator A sends; responder B merges and replies; A merges the reply.
-        let outcomeB = try b.merge(sibling: b.openSibling(file: a.sealed()))
-        let outcomeA = try a.merge(sibling: a.openSibling(file: b.sealed()))
-        #expect(outcomeB.recordsChanged == 1)
-        #expect(outcomeA.recordsChanged == 1)
-        #expect(Set(a.payload.records) == Set(b.payload.records))
-        #expect(a.payload.activeRecords.count == 2)
-    }
-
-    @Test func sameTimestampConflictConvergesDeterministically() throws {
-        var (a, b) = try twoDevices()
-        let base = sampleLogin(title: "Base")
-        let t = Date(unixMilliseconds: 1_800_000_000_000)
-        a.payload.upsert(base, now: t)
-        b.payload.upsert(base, now: t)
-        var ra = base; ra.title = "Edited on A"
-        var rb = base; rb.title = "Edited on B"
-        a.payload.upsert(ra, now: t.addingTimeInterval(5))
-        b.payload.upsert(rb, now: t.addingTimeInterval(5))
-
-        _ = try b.merge(sibling: b.openSibling(file: a.sealed()))
-        _ = try a.merge(sibling: a.openSibling(file: b.sealed()))
-        #expect(a.payload.record(base.id) == b.payload.record(base.id))
-    }
-
-    @Test func newerMasterPasswordIsAdopted() throws {
-        var (a, b) = try twoDevices()
-        try a.changePassword(current: "pw", new: "new pw", kdf: fastKDF(salt: Data(repeating: 3, count: 16)))
-
-        let outcome = try b.merge(sibling: b.openSibling(file: a.sealed()))
-        #expect(outcome.adoptedNewerPassword)
-        #expect(b.header == a.header)
-
-        // B's saved file now opens with the new password only.
-        let file = try b.sealed()
-        #expect(throws: VaultError.wrongPasswordOrCorrupted) { try UnlockedVault.open(file: file, password: "pw") }
-        _ = try UnlockedVault.open(file: file, password: "new pw")
-
-        // Merging back does not flip it again.
-        let back = try a.merge(sibling: a.openSibling(file: b.sealed()))
-        #expect(!back.adoptedNewerPassword)
-    }
-
-    @Test func siblingOfAnotherVaultIsRejected() throws {
-        let a = try makeVault()
-        let other = try makeVault()
-        #expect(throws: VaultError.vaultIDMismatch) { try a.openSibling(file: other.sealed()) }
-    }
-
-    @Test func syncKeysMatchAcrossDevicesAndDifferAcrossVaults() throws {
-        let (a, b) = try twoDevices()
         let other = try makeVault(password: "pw")
         #expect(a.syncKey == b.syncKey)
         #expect(a.syncKey != other.syncKey)
-        #expect(SyncCrypto.advertisementTag(syncKey: a.syncKey) == SyncCrypto.advertisementTag(syncKey: b.syncKey))
-        #expect(SyncCrypto.advertisementTag(syncKey: a.syncKey).count == 16)
     }
 
-    @Test func pairingCodes() {
+    @Test func advertisementsAreRecognisableOnlyWithTheKeyAndChangeEveryTime() throws {
+        let vault = try makeVault()
+        let other = try makeVault()
+        let first = SyncAdvertisement.sync(syncKey: vault.syncKey, instance: "abcd1234", kind: "Mac")
+        let second = SyncAdvertisement.sync(syncKey: vault.syncKey, instance: "abcd1234", kind: "Mac")
+        #expect(first.belongs(toVaultWith: vault.syncKey))
+        #expect(!first.belongs(toVaultWith: other.syncKey))
+        #expect(first.nonce != second.nonce && first.tag != second.tag)  // not trackable across sessions
+
+        let parsed = try #require(SyncAdvertisement(txt: first.txtRecord))
+        #expect(parsed == first)
+        #expect(SyncAdvertisement(txt: ["mode": "bogus", "id": "x"]) == nil)
+        #expect(first.serviceName == "Hesperides Mac ABCD")
+        #expect(!SyncAdvertisement.pairing(instance: "x", kind: "Mac").belongs(toVaultWith: vault.syncKey))
+    }
+
+    @Test func pairingCodes() throws {
         for _ in 0..<200 {
             let code = SyncCrypto.makePairingCode()
-            #expect(code.count == 6 && code.allSatisfy { $0.isNumber })
+            #expect(code.count == SyncCrypto.pairingCodeLength + 2)  // two dashes
+            #expect(SyncCrypto.normalizePairingCode(code) == code.replacingOccurrences(of: "-", with: ""))
         }
-        #expect(SyncCrypto.pairingKey(code: "123456") == SyncCrypto.pairingKey(code: "123456"))
-        #expect(SyncCrypto.pairingKey(code: "123456") != SyncCrypto.pairingKey(code: "123457"))
+        // Typing is forgiving: case, separators, and look-alike letters.
+        #expect(SyncCrypto.normalizePairingCode("abcd efgh jkm0") == "ABCDEFGHJKM0")
+        #expect(SyncCrypto.normalizePairingCode("ABCD-EFGH-JKMO") == "ABCDEFGHJKM0")
+        #expect(SyncCrypto.normalizePairingCode("ABCD-EFGH-JKM") == nil)   // too short
+        #expect(SyncCrypto.normalizePairingCode("ABCD-EFGH-JKMU") == nil)  // U is not in the alphabet
+        let key = try #require(SyncCrypto.pairingKey(code: "ABCD-EFGH-JKMN"))
+        #expect(SyncCrypto.pairingKey(code: "abcdefghjkmn") == key)
+        #expect(SyncCrypto.pairingKey(code: "ABCD-EFGH-JKMP") != key)
     }
 }
 
@@ -96,15 +57,26 @@ import Testing
 
     func endpoint(_ port: UInt16) -> NWEndpoint { .hostPort(host: .ipv4(.loopback), port: NWEndpoint.Port(rawValue: port)!) }
 
+    /// Asserts that `operation` fails with a rejected handshake, not a timeout.
+    func expectHandshakeFailure(_ operation: () async throws -> Void) async {
+        do {
+            try await operation()
+            Issue.record("expected the connection to fail")
+        } catch let error as SyncError {
+            guard case .handshakeFailed = error else { Issue.record("expected handshakeFailed, got \(error)"); return }
+        } catch {
+            Issue.record("unexpected error \(error)")
+        }
+    }
+
     @Test func fullSyncOverTLS() async throws {
-        let a0 = try makeVault(password: "pw")
-        var a = a0
-        let b = Box(try UnlockedVault.open(file: try a0.sealed(), password: "pw"))
+        var a = try makeVault(password: "pw")
+        let b = Box(try UnlockedVault.open(file: try a.sealed(), password: "pw"))
         a.payload.upsert(sampleLogin(title: "Only on A"))
         b.with { $0.payload.upsert(sampleLogin(title: "Only on B")) }
 
-        let done = Box<Error?>(nil)
-        let listener = try SyncListener(psk: b.value.syncKey, serviceName: nil, loopbackOnly: true) { connection in
+        let responderError = Box<Error?>(nil)
+        let listener = try SyncListener(psk: b.value.syncKey, advertisement: nil, loopbackOnly: true) { connection in
             Task {
                 do {
                     try await connection.open()
@@ -114,7 +86,7 @@ import Testing
                             return try vault.sealed()
                         }
                     }
-                } catch { done.with { $0 = error } }
+                } catch { responderError.with { $0 = error } }
             }
         }
         let port = try await listener.start()
@@ -122,19 +94,16 @@ import Testing
 
         let connection = SyncConnection(endpoint: endpoint(port), psk: a.syncKey)
         try await connection.open()
-        if let tls = connection.connection.metadata(definition: NWProtocolTLS.definition) as? NWProtocolTLS.Metadata {
-            let meta = tls.securityProtocolMetadata
-            let suite = sec_protocol_metadata_get_negotiated_tls_ciphersuite(meta).rawValue
-            let version = sec_protocol_metadata_get_negotiated_tls_protocol_version(meta).rawValue
-            print(String(format: "Negotiated TLS version 0x%04x, suite 0x%04x", version, suite))
-            #expect(suite == UInt16(TLS_ECDHE_PSK_WITH_CHACHA20_POLY1305_SHA256))
-        }
+        let tls = try #require(connection.connection.metadata(definition: NWProtocolTLS.definition) as? NWProtocolTLS.Metadata)
+        let suite = sec_protocol_metadata_get_negotiated_tls_ciphersuite(tls.securityProtocolMetadata).rawValue
+        #expect(suite == UInt16(TLS_ECDHE_PSK_WITH_CHACHA20_POLY1305_SHA256))
+
         let reply = try await SyncProtocol.initiateSync(on: connection, file: a.sealed(), device: "A")
         connection.close()
         #expect(reply.device == "B")
         _ = try a.merge(sibling: a.openSibling(file: reply.file))
 
-        #expect(done.value == nil)
+        #expect(responderError.value == nil)
         #expect(Set(a.payload.activeRecords.map(\.title)) == ["Only on A", "Only on B"])
         #expect(Set(a.payload.records) == Set(b.value.payload.records))
     }
@@ -142,26 +111,22 @@ import Testing
     @Test func differentVaultCannotConnect() async throws {
         let mine = try makeVault()
         let stranger = try makeVault()
-        let listener = try SyncListener(psk: mine.syncKey, serviceName: nil, loopbackOnly: true) { connection in
+        let listener = try SyncListener(psk: mine.syncKey, advertisement: nil, loopbackOnly: true) { connection in
             Task { try? await connection.open() }
         }
         let port = try await listener.start()
         defer { listener.stop() }
 
         let connection = SyncConnection(endpoint: endpoint(port), psk: stranger.syncKey)
-        await #expect(throws: (any Error).self) {
-            try await connection.open(timeout: .seconds(5))
-            // If the handshake were (wrongly) accepted, exchanging data must still fail.
-            _ = try await SyncProtocol.initiateSync(on: connection, file: stranger.sealed(), device: "X")
-        }
-        connection.close()
+        defer { connection.close() }
+        await expectHandshakeFailure { try await connection.open(timeout: .seconds(5)) }
     }
 
     @Test func pairingTransfersVaultWithRightCodeOnly() async throws {
         let existing = try makeVault(password: "pw")
         let file = try existing.sealed()
         let code = SyncCrypto.makePairingCode()
-        let listener = try SyncListener(psk: SyncCrypto.pairingKey(code: code), serviceName: nil, loopbackOnly: true) { connection in
+        let listener = try SyncListener(psk: try #require(SyncCrypto.pairingKey(code: code)), advertisement: nil, loopbackOnly: true) { connection in
             Task {
                 try? await connection.open()
                 _ = try? await SyncProtocol.answerPairing(on: connection, device: "Mac", file: file)
@@ -170,21 +135,38 @@ import Testing
         let port = try await listener.start()
         defer { listener.stop() }
 
-        // Wrong code: no vault.
-        let wrongCode = code == "000000" ? "000001" : "000000"
-        let bad = SyncConnection(endpoint: endpoint(port), psk: SyncCrypto.pairingKey(code: wrongCode))
-        await #expect(throws: (any Error).self) {
-            try await bad.open(timeout: .seconds(5))
-            _ = try await SyncProtocol.requestPairing(on: bad, device: "iPhone")
-        }
+        let wrongCode = SyncCrypto.makePairingCode()
+        let bad = SyncConnection(endpoint: endpoint(port), psk: try #require(SyncCrypto.pairingKey(code: wrongCode)))
+        await expectHandshakeFailure { try await bad.open(timeout: .seconds(5)) }
         bad.close()
 
-        // Right code: the vault arrives and opens with the master password.
-        let good = SyncConnection(endpoint: endpoint(port), psk: SyncCrypto.pairingKey(code: code))
+        let good = SyncConnection(endpoint: endpoint(port), psk: try #require(SyncCrypto.pairingKey(code: code)))
         try await good.open()
         let received = try await SyncProtocol.requestPairing(on: good, device: "iPhone")
         good.close()
         let opened = try UnlockedVault.open(file: received, password: "pw")
         #expect(opened.vaultID == existing.vaultID)
+    }
+
+    /// A peer that accepts TCP but never speaks must not hang us.
+    @Test func silentPeerTimesOut() async throws {
+        let silent = try NWListener(using: .tcp, on: .any)
+        let held = Box<[NWConnection]>([])
+        silent.newConnectionHandler = { connection in
+            held.with { $0.append(connection) }
+            connection.start(queue: .global())  // accept, then say nothing
+        }
+        let ready = Box(false)
+        silent.stateUpdateHandler = { if case .ready = $0 { ready.with { $0 = true } } }
+        silent.start(queue: .global())
+        defer { silent.cancel(); held.value.forEach { $0.cancel() } }
+        while !ready.value { try await Task.sleep(for: .milliseconds(10)) }
+        let port = try #require(silent.port?.rawValue)
+
+        let vault = try makeVault()
+        let connection = SyncConnection(endpoint: endpoint(port), psk: vault.syncKey)
+        let start = ContinuousClock.now
+        await #expect(throws: SyncError.timedOut) { try await connection.open(timeout: .seconds(1)) }
+        #expect(ContinuousClock.now - start < .seconds(4))
     }
 }

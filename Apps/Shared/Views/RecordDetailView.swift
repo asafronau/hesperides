@@ -98,9 +98,10 @@ struct RecordDetailView: View {
             let value = record.value(field.id)
             if !value.isEmpty { rows.append(Row(id: field.id, label: field.label, value: value, kind: field.kind)) }
         }
+        // Fields from a newer template version: unknown meaning, so shown as secret.
         for id in record.unknownFieldIDs {
             let value = record.value(id)
-            if !value.isEmpty { rows.append(Row(id: "unknown-\(id)", label: id, value: value, kind: .text)) }
+            if !value.isEmpty { rows.append(Row(id: "unknown-\(id)", label: id, value: value, kind: .password)) }
         }
         for custom in record.customFields where !custom.value.isEmpty {
             rows.append(Row(id: custom.id.uuidString, label: custom.label.isEmpty ? "Field" : custom.label, value: custom.value, kind: custom.kind))
@@ -134,18 +135,16 @@ struct FieldRow: View {
                 if kind == .url, let url = normalizedURL {
                     iconButton("arrow.up.forward.square", help: "Open in browser") { openURL(url) }
                 }
-                iconButton("doc.on.doc", help: "Copy \(label)") {
-                    model.copy(kind == .cardNumber ? value.filter(\.isNumber) : value, label: label)
-                }
+                iconButton("doc.on.doc", help: "Copy \(label)") { model.copy(copyValue, label: label) }
             }
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 10)
         .contentShape(Rectangle())
-        .onTapGesture(count: 2) {
-            model.copy(kind == .cardNumber ? value.filter(\.isNumber) : value, label: label)
-        }
+        .onTapGesture(count: 2) { model.copy(copyValue, label: label) }
     }
+
+    private var copyValue: String { kind == .cardNumber ? value.filter(\.isNumber) : value }
 
     @ViewBuilder
     private var valueText: some View {
@@ -154,9 +153,9 @@ struct FieldRow: View {
                 .font(.body.monospaced())
                 .accessibilityLabel("\(label), hidden")
         } else if kind.isConcealed {
+            // No text selection: copying must go through the managed clipboard (auto-clear).
             Text(Formatting.displayValue(value, kind: kind))
                 .font(.body.monospaced())
-                .textSelection(.enabled)
         } else if kind == .multiline {
             Text(value)
                 .textSelection(.enabled)

@@ -11,7 +11,7 @@ while IFS= read -r f; do
   [ -z "$f" ] && continue
   case "$f" in
     Config/Local.xcconfig | *.hesp | *.hesp.bak | .env | .env.* | \
-    *.p12 | *.mobileprovision | *.provisionprofile | *.cer | *.key | *.pem)
+    *.p12 | *.p8 | *.mobileprovision | *.provisionprofile | *.cer | *.key | *.pem)
       echo "pre-commit: refusing to commit sensitive file: $f" >&2; fail=1 ;;
     *.csv | *.tsv)
       case "$f" in
@@ -32,7 +32,10 @@ fi
 # 3. Vault magic bytes (a vault file renamed to something innocent).
 while IFS= read -r f; do
   [ -z "$f" ] && continue
-  if git show ":$f" 2>/dev/null | head -c 4 | grep -q '^HSPD'; then
+  # Read only the first 4 bytes; `|| true` because with pipefail a large file makes
+  # `git cat-file` fail on SIGPIPE once `head` stops reading.
+  magic=$( (git cat-file blob ":$f" 2>/dev/null || true) | head -c 4 || true)
+  if [ "$magic" = "HSPD" ]; then
     echo "pre-commit: $f looks like a Hesperides vault file (magic HSPD)." >&2; fail=1
   fi
 done <<< "$staged"

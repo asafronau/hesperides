@@ -101,6 +101,7 @@ struct UnlockView: View {
     @State private var working = false
     @State private var error: String?
     @State private var showBackups = false
+    @State private var joining = false
     @FocusState private var focused: Bool
 
     var body: some View {
@@ -124,14 +125,18 @@ struct UnlockView: View {
                 .keyboardShortcut(.defaultAction)
                 .disabled(password.isEmpty || working)
             }
-            Button("Restore from Backup…") { showBackups = true }
-                .linkButtonStyle()
-                .font(.callout)
+            VStack(spacing: 8) {
+                Button("Restore from Backup…") { showBackups = true }
+                Button("Replace with Vault from Another Device…") { joining = true }
+            }
+            .linkButtonStyle()
+            .font(.callout)
         }
         .padding(40)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .onAppear { focused = true }
         .sheet(isPresented: $showBackups) { BackupsView() }
+        .sheet(isPresented: $joining) { JoinVaultView() }
     }
 
     private func unlock() {
@@ -144,7 +149,7 @@ struct UnlockView: View {
                 try await model.unlock(password: password)
                 password = ""
             } catch {
-                self.error = (error as? VaultError)?.errorDescription ?? error.localizedDescription
+                self.error = error.localizedDescription
                 password = ""
                 focused = true
             }
@@ -157,9 +162,9 @@ struct BackupsView: View {
     @Environment(\.dismiss) private var dismiss
     @State private var selection: VaultRepository.Backup?
     @State private var confirming = false
+    @State private var backups: [VaultRepository.Backup] = []
 
     var body: some View {
-        let backups = model.repository.listBackups()
         List(selection: $selection) {
             Section {
                 ForEach(backups) { backup in
@@ -178,9 +183,8 @@ struct BackupsView: View {
         }
         .sheetChrome("Restore from Backup", onCancel: { dismiss() },
                      confirmTitle: "Restore", canConfirm: selection != nil) { confirming = true }
-        #if os(macOS)
-        .frame(width: 420, height: 380)
-        #endif
+        .macSheetSize(width: 420, minHeight: 380)
+        .onAppear { backups = model.repository.listBackups() }
         .confirmationDialog("Replace the current vault with this backup?", isPresented: $confirming) {
             Button("Restore", role: .destructive) {
                 guard let selection else { return }

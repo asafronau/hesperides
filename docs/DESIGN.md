@@ -20,11 +20,11 @@ Status: draft v1. This document is the source of truth for decisions. Change it 
 | Layer | Choice |
 |---|---|
 | Apps | SwiftUI, one codebase for macOS and iOS (iOS 26+ / macOS 26+). Xcode project generated from `project.yml` by XcodeGen, so the generated `.xcodeproj` is gitignored and can't leak a Team ID |
-| Core | Local Swift package `VaultCore`: crypto, file format, model, templates, generator, mSecure import. No UI. Fully unit-tested |
+| Core | Local Swift package `VaultCore`: crypto, file format, model, templates, generator, storage, sync (mSecure import to come). No UI. Fully unit-tested |
 | Crypto | CryptoKit for AES-256-GCM, HKDF and SHA-256. Argon2id from the vendored reference implementation (`phc-winner-argon2`, CC0) as a C target inside the package. That is the only third-party code |
 | Android (later) | Kotlin. Compatibility comes from implementing [VAULT_FORMAT.md](VAULT_FORMAT.md) and passing its test vectors. No code is shared |
 
-Planned repo layout:
+Repo layout:
 ```
 project.yml                  XcodeGen spec (macOS + iOS app targets)
 Config/                      Shared.xcconfig (committed), Local.xcconfig (gitignored)
@@ -40,17 +40,20 @@ docs/
 |---|---|---|
 | Vault file stolen (lost laptop, backup leak, Time Machine disk, cloud copy) | ✅ | Argon2id plus AES-256-GCM. Everything except a small header is encrypted. Guessing cost is set by the Argon2id settings and the strength of the master password |
 | File tampered with or corrupted | ✅ | GCM authentication covers the whole file, header included. Tampering makes unlocking fail; the app never silently accepts a modified file |
-| Attacker weakens the stored Argon2 settings | ✅ | The app refuses to open a file whose settings are below a minimum, and always saves with the current defaults |
-| Device left unlocked | ✅ (partial) | Inactivity auto-lock. On macOS, also locks on screen lock or sleep. Content is hidden in the app switcher |
+| Attacker weakens the stored Argon2 settings | ✅ | The app refuses to open a file whose settings are below a minimum (or absurdly high, which would hang the device). New vaults and password changes use the current defaults; existing vaults keep their settings until the next password change |
+| Device left unlocked | ✅ (partial) | Inactivity auto-lock. On macOS, also locks on screen lock, sleep or user switch. On iOS a cover window hides everything (sheets included) in the app switcher |
 | Clipboard snooping | ✅ (partial) | Copied values are cleared after 30 s. On iOS they're local-only (no Universal Clipboard). On macOS they're marked concealed/transient so clipboard managers skip them; macOS has no public API to keep them off Universal Clipboard |
 | Malware or a debugger on the unlocked device | ❌ | Out of scope. Swift can't reliably wipe strings from memory. On lock we discard everything and wipe key bytes where we can, but that is best effort |
 | Weak master password | ⚠️ | A strength meter at setup and when changing the password. The app warns but doesn't block |
+| Old password or old copy leaked (old backup, export, a lost paired phone) | ✅ (after a password change) | Changing the master password also replaces the vault key, so old copies cannot decrypt anything saved afterwards, and they can no longer sync. Copies made *before* the change stay readable with the old password; that is inherent |
+| Attacker on the local network | ✅ | Sync only runs while the Sync sheet is open. Connections need the vault-derived key (or the pairing code); Bonjour shows only a generic device kind and a per-session random tag. See §10 |
+| Third-party keyboard (iOS) | ✅ | Disabled in the app, so it never sees what you type |
 
 ## 4. Cryptography (summary; normative details in VAULT_FORMAT.md)
 
 ```
 master password ──Argon2id(salt, m, t, p)──► KEK (32 B)
-KEK ──AES-256-GCM wrap──► wrapped vault key   (vault key = 32 random bytes, generated once)
+KEK ──AES-256-GCM wrap──► wrapped vault key   (vault key = 32 random bytes, new on every password change)
 vault key ──AES-256-GCM(AAD = header bytes)──► encrypted payload (all records + settings)
 ```
 
@@ -58,9 +61,11 @@ vault key ──AES-256-GCM(AAD = header bytes)──► encrypted payload (all 
 - **The whole vault is re-encrypted on every save** with a fresh random nonce, then written atomically (temp file, then replace). A personal vault is well under 1 MB, so this is cheap, and it means no per-record metadata ever leaks.
 - **Changing the master password:**
   - The user enters the current password and the new one twice.
-  - New salt, new key-encryption key (KEK), and the existing vault key is re-wrapped. The local automatic backups are re-wrapped the same way, so none of them still opens with the old password.
+  - Argon2 runs off the main thread, then the change is applied to the live vault, so edits made meanwhile are kept.
+  - It creates a new salt, a new key-encryption key (KEK) **and a new random vault key**. Someone who learned the old password and holds an old copy can therefore not read anything saved afterwards. Re-wrapping the old key would not achieve that.
+  - The local automatic backups are re-encrypted with the new key first, then the vault is saved without keeping the old file as a backup. If the app dies between the two steps, the vault still opens with the old password and the backups with the new one, so nothing is lost. A backup that cannot be decrypted (damaged) is deleted.
+  - Paired devices hold the old key, so they can no longer sync. Sync first, then add them again (Sync → Add a Device). The UI says so.
   - Exported files elsewhere keep whatever password they were exported with. The UI says so.
-- **"Rotate encryption key"** is a separate advanced action. It creates a new vault key and re-encrypts the vault and its backups. It will break Wi-Fi sync pairing once that exists.
 - **iOS file protection:** the vault file uses `NSFileProtectionComplete`, an extra layer from iOS itself.
 - **No Keychain, no Secure Enclave.** Deliberately: nothing is tied to one device, so the vault can move to a new phone.
 
@@ -123,7 +128,9 @@ The record's `title` plays the role of "name" for every template. Fields that do
   - On macOS: screen lock, sleep, or the app quitting.
   - On iOS: the timer keeps running in the background. The time we were backgrounded is recorded, and returning after the timeout locks before any content is shown.
 - Inactivity means time since the last keyboard, mouse or touch event inside the app.
-- When the app isn't active, a privacy cover hides content in the app switcher and screenshots.
+- On iOS, when the app isn't active, a separate cover window (above any open sheet) hides content in the app switcher. Third-party keyboards are disabled. macOS has no app-switcher snapshots.
+- Typing in the edit sheet counts as activity, so auto-lock doesn't fire mid-edit (iOS keyboard touches don't reach the app's window).
+- An edit saved without changes is not written, so it can't win a sync merge against a real edit elsewhere.
 
 **Main UI**
 - macOS: `NavigationSplitView` with three columns:
@@ -163,7 +170,7 @@ The record's `title` plays the role of "name" for every template. Fields that do
 - **Encrypted export/import (MVP):**
   - Export writes a copy of the vault file, protected by the current master password, through the share sheet, AirDrop, or Files/Finder.
   - Import either replaces the current vault or merges into it, using the same per-record merge that sync will use.
-- **mSecure CSV import (MVP):**
+- **mSecure CSV import (MVP, not built yet; waiting for a fake-data sample export):**
   - Maps mSecure record types to our templates. Unknown types become a Note with custom fields, so nothing is lost.
   - The exact column mapping will be finalized from a **fake-data** mSecure export, which becomes a test fixture.
   - The UI warns that the CSV is plaintext and offers to move it to the Trash after a successful import.
@@ -180,48 +187,55 @@ The record's `title` plays the role of "name" for every template. Fields that do
 
 Implemented in `VaultCore/Sync` and `Apps/Shared/SyncCoordinator.swift`. Nothing listens on the network unless the Sync sheet, or the "Set Up from Another Device" screen, is open.
 
-- **Discovery:** Bonjour service `_hesperides._tcp` via Network.framework. The TXT record holds:
-  - `mode`: `sync` or `pair`
-  - `id`: a random per-launch instance ID, so a device can ignore its own advertisement
-  - in sync mode only, `tag`: the first 8 bytes of HMAC-SHA256(sync key, "hesperides:advert:v1"), so peers recognise the same vault without the vault ID being revealed
+- **Discovery:** Bonjour service `_hesperides._tcp` via Network.framework.
+  - Service name: `Hesperides <kind> <code>`, e.g. "Hesperides Mac 3F9A". It is generic on purpose: the user's device name is only exchanged inside the encrypted connection.
+  - The TXT record (`SyncAdvertisement` in VaultCore) holds:
+    - `mode`: `sync` or `pair`
+    - `id`: a random per-launch instance ID, so a device can ignore its own advertisement
+    - `kind`: Mac / iPhone / iPad
+    - in sync mode, `nonce` (random every time) and `tag` = first 8 bytes of HMAC-SHA256(sync key, "hesperides:advert:v1:" + nonce). Peers with the same vault recognise each other, while to anyone else the advertisement looks random and different every session, so it can't be used to track a device.
+  - Peer-to-peer Wi-Fi (AWDL) is off. Sync needs a network both devices are on.
 - **Transport:**
-  - TLS 1.2 with a pre-shared key, cipher suite `TLS_ECDHE_PSK_WITH_CHACHA20_POLY1305_SHA256`, which gives forward secrecy.
+  - TLS 1.2 only (pinned) with a pre-shared key, cipher suite `TLS_ECDHE_PSK_WITH_CHACHA20_POLY1305_SHA256`, which gives forward secrecy.
   - The listener accepts local-network connections only.
   - Messages are length-prefixed JSON, capped at 64 MiB.
-- **Sync key:** HKDF-SHA256(vault key, salt = vault ID string, info = "hesperides:sync:v1"). Only devices holding the same vault can complete the handshake.
+  - Every wait has a timeout. On timeout the connection is cancelled, so a silent peer cannot hang the app.
+- **Sync key:** HKDF-SHA256(vault key, salt = vault ID string, info = "hesperides:sync:v1"). Only devices holding the same vault key (the same vault *and* the same master password) can complete the handshake.
 - **Pairing a new device:**
-  1. The existing device (Sync → Add a Device) shows a random 6-digit code and listens with PSK = HKDF-SHA256(code, salt = "hesperides:pair:v1").
-  2. The new device sends `pairRequest` and receives the encrypted vault file.
-  3. The user types the master password on the new device. The master password never crosses the network.
-  4. The code works once. Pairing stops after 3 failed handshakes.
+  1. The existing device (Sync → Add a Device) shows a random code of 12 Crockford-base32 characters (60 bits, shown as `ABCD-EFGH-JKMN`). It listens with PSK = HKDF-SHA256(code, salt = "hesperides:pair:v1").
+  2. Both screens show the device label ("Mac · 3F9A"), so the user picks the right device.
+  3. The new device sends `pairRequest` and receives the encrypted vault file.
+  4. The user types the master password on the new device. The master password never crosses the network.
+  5. Limits: the code works once, expires after 3 minutes, and pairing stops after 3 failed attempts. Only one attempt is handled at a time, so the limit can't be bypassed with parallel connections.
+  - Why 60 bits: TLS-PSK is not a PAKE. A fake "pair" advertisement that a user connects to can test codes offline against the handshake. At 60 bits that is infeasible within the pairing window, and even a successful attacker only gets the vault file, which still needs the master password. A PAKE (CPace/SPAKE2) or QR-code pairing would be stronger; it is a possible future improvement.
+  - On a device that already has a vault (e.g. after a password change elsewhere), "Replace with Vault from Another Device" on the lock screen does the same. The replaced vault is kept in its backups.
 - **Sync:**
   1. The initiator sends its sealed vault file.
   2. The responder opens it with its own copy of the vault key (`openSibling`), merges, saves, and replies with its merged file.
   3. The initiator merges that reply. Both now hold identical records.
 - **Merge rules:**
   - Records are compared one by one by `id`, and the newer `modifiedAt` wins.
-  - A tombstone beats edits made before its `deletedAt`.
+  - A tombstone beats edits made at or before its `deletedAt`.
+  - Exception: a tombstone created by trash expiry (dated exactly `trashedAt + 30 days`) loses to a copy that was restored or edited after it was trashed. This covers a device that was offline for over 30 days while the item was restored elsewhere.
   - Equal timestamps with different content are resolved deterministically, by comparing the records' JSON bytes, so all devices converge.
   - Not yet implemented: keeping both versions as a conflict copy when both sides edited the same record since the last sync.
-- **Master password changes propagate:**
-  - Changing the password records `masterPasswordChangedAt` in the payload.
-  - On sync, the header from the most recent change is adopted, along with its salt and wrapped key, and local backups are re-wrapped.
-  - The other device then unlocks with the new password.
-- **Settings stay local.** Only records and the header are merged.
+- **The header is never taken from a peer.** A peer can't change this device's master password or lock it out. After a password change, devices with the old key can't connect at all; they need to be added again.
+- **Settings stay local.** Only records are merged.
 - **Entitlements:**
   - The macOS app needs `network.client` and `network.server`. They are used only for this.
   - iOS asks for Local Network permission (`NSLocalNetworkUsageDescription`, `NSBonjourServices`).
 - **Verified:**
-  - Unit tests run real TLS-PSK over loopback: full sync, a different vault rejected, a wrong pairing code rejected.
+  - Unit tests run real TLS-PSK over loopback: full sync (asserting the negotiated cipher suite), a different vault rejected at the handshake, a wrong pairing code rejected, and a silent peer timing out.
   - A manual end-to-end test between the macOS app and the iOS simulator: pairing, then two-way sync.
 
 ## 11. Phases
 
 1. **MVP, macOS first:**
    - VaultCore (format, crypto, model, templates, generator) with tests and test vectors.
-   - The macOS app: create/unlock, CRUD, search, favorites, Recently Deleted, auto-lock, clipboard, changing the master password, automatic backups, encrypted export/import, mSecure CSV import.
-   - Then the iOS app on the same core.
-2. ~~Wi-Fi sync~~ (done); verify the new-iPhone transfer on real hardware; conflict copies.
+   - The macOS app: create/unlock, CRUD, search, favorites, Recently Deleted, auto-lock, clipboard, changing the master password, automatic backups, encrypted export/import. All done.
+   - The iOS app on the same core. Done.
+   - mSecure CSV import. Not built yet.
+2. Wi-Fi sync (done). Still to do: verify the new-iPhone transfer on real hardware; conflict copies; PAKE or QR pairing.
 3. Custom templates, password history per field, weak/reused password audit, plaintext CSV export, maybe TOTP.
 4. Android.
 

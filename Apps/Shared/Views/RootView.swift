@@ -5,7 +5,6 @@ struct RootView: View {
     @Environment(AppModel.self) private var model
 
     var body: some View {
-        @Bindable var model = model
         Group {
             switch model.phase {
             case .needsSetup: CreateVaultView()

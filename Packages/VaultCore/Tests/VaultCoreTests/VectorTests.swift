@@ -60,8 +60,8 @@ struct FormatVector: Codable {
         var v = v
         let kdf = KDFParameters(memoryKiB: v.kdf.memoryKiB, iterations: v.kdf.iterations, parallelism: v.kdf.parallelism, salt: Data(hex: v.kdf.salt))
         let kek = try! VaultFile.deriveKEK(password: v.password, parameters: kdf)
-        let wrap = VaultFile.wrap(vaultKey: SymmetricKey(data: Data(hex: v.vaultKey)), kek: kek, vaultId: vaultID, nonce: Data(hex: v.wrapNonce))
-        let header = VaultHeader(vaultId: vaultID, kdf: kdf, keyWrap: wrap)
+        let wrap = VaultFile.wrap(vaultKey: SymmetricKey(data: Data(hex: v.vaultKey)), kek: kek, vaultID: vaultID, nonce: Data(hex: v.wrapNonce))
+        let header = VaultHeader(vaultID: vaultID, kdf: kdf, keyWrap: wrap)
         v.headerJSON = String(decoding: try! VaultFile.jsonEncoder.encode(header), as: UTF8.self)
         v.expectedKEK = kek.withUnsafeBytes { Data($0) }.hex
         v.expectedFile = VaultFile.seal(
@@ -73,8 +73,8 @@ struct FormatVector: Codable {
         return v
     }
 
-    @Test func writeVectorsIfRequested() throws {
-        guard ProcessInfo.processInfo.environment["HESPERIDES_WRITE_VECTORS"] == "1" else { return }
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["HESPERIDES_WRITE_VECTORS"] == "1"))
+    func writeVectors() throws {
         let url = URL(filePath: #filePath).deletingLastPathComponent().appending(path: "Fixtures/vectors/v1-vectors.json")
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
@@ -98,7 +98,7 @@ struct FormatVector: Codable {
             #expect(String(decoding: opened.payload.encoded(), as: UTF8.self) == v.payloadJSON, "\(v.description): payload")
 
             // Encode path must reproduce the exact bytes.
-            let vaultID = parsed.header.vaultId
+            let vaultID = parsed.header.vaultID
             #expect(Self.complete(v, vaultID: vaultID).expectedFile == v.expectedFile, "\(v.description): file bytes")
         }
     }

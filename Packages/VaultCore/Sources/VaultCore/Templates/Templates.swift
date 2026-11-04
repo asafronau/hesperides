@@ -55,6 +55,8 @@ public struct RecordTemplate: Identifiable, Hashable, Sendable {
     public let id: String
     public let version: Int
     public let name: String
+    /// Plural, for lists ("Logins").
+    public let pluralName: String
     /// SF Symbol name.
     public let icon: String
     public let fields: [TemplateField]
@@ -65,40 +67,53 @@ public struct RecordTemplate: Identifiable, Hashable, Sendable {
 /// Built-in templates (DESIGN.md §5). Rule: a new version may add fields but never
 /// remove or rename existing field IDs.
 public enum Templates {
+    /// Field IDs of the built-in templates. They are part of the file format: never rename them.
+    public enum FieldID {
+        public static let number = "number"
+        public static let expiration = "expiration"
+        public static let securityCode = "securityCode"
+        public static let pin = "pin"
+        public static let cardholderName = "cardholderName"
+        public static let username = "username"
+        public static let password = "password"
+        public static let website = "website"
+        public static let notes = "notes"
+    }
+
     public static let card = RecordTemplate(
-        id: "card", version: 1, name: "Credit Card", icon: "creditcard",
+        id: "card", version: 1, name: "Credit Card", pluralName: "Credit Cards", icon: "creditcard",
         fields: [
-            TemplateField("number", "Card Number", .cardNumber),
-            TemplateField("expiration", "Expiration", .monthYear),
-            TemplateField("securityCode", "Security Code", .pin),
-            TemplateField("pin", "PIN", .pin),
-            TemplateField("cardholderName", "Name on Card", .text),
-            TemplateField("notes", "Notes", .multiline),
+            TemplateField(FieldID.number, "Card Number", .cardNumber),
+            TemplateField(FieldID.expiration, "Expiration", .monthYear),
+            TemplateField(FieldID.securityCode, "Security Code", .pin),
+            TemplateField(FieldID.pin, "PIN", .pin),
+            TemplateField(FieldID.cardholderName, "Name on Card", .text),
+            TemplateField(FieldID.notes, "Notes", .multiline),
         ]
     )
 
     public static let login = RecordTemplate(
-        id: "login", version: 1, name: "Login", icon: "person.badge.key",
+        id: "login", version: 1, name: "Login", pluralName: "Logins", icon: "person.badge.key",
         fields: [
-            TemplateField("username", "Username", .text),
-            TemplateField("password", "Password", .password),
-            TemplateField("website", "Website", .url),
-            TemplateField("notes", "Notes", .multiline),
+            TemplateField(FieldID.username, "Username", .text),
+            TemplateField(FieldID.password, "Password", .password),
+            TemplateField(FieldID.website, "Website", .url),
+            TemplateField(FieldID.notes, "Notes", .multiline),
         ]
     )
 
     public static let password = RecordTemplate(
-        id: "password", version: 1, name: "Password", icon: "key",
+        id: "password", version: 1, name: "Password", pluralName: "Passwords", icon: "key",
         fields: [
-            TemplateField("password", "Password", .password),
-            TemplateField("notes", "Notes", .multiline),
+            TemplateField(FieldID.password, "Password", .password),
+            TemplateField(FieldID.notes, "Notes", .multiline),
         ]
     )
 
     public static let note = RecordTemplate(
-        id: "note", version: 1, name: "Note", icon: "note.text",
+        id: "note", version: 1, name: "Note", pluralName: "Notes", icon: "note.text",
         fields: [
-            TemplateField("notes", "Notes", .multiline),
+            TemplateField(FieldID.notes, "Notes", .multiline),
         ]
     )
 
@@ -108,6 +123,6 @@ public enum Templates {
     /// with no predefined fields, so every stored value is still shown.
     public static func template(for id: String) -> RecordTemplate {
         all.first { $0.id == id }
-            ?? RecordTemplate(id: id, version: 0, name: id, icon: "questionmark.square.dashed", fields: [])
+            ?? RecordTemplate(id: id, version: 0, name: id, pluralName: id, icon: "questionmark.square.dashed", fields: [])
     }
 }

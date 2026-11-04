@@ -53,7 +53,7 @@ The payload is authenticated together with **header bytes** `[0, 10+H)`: magic, 
 
 **Argon2 settings:**
 - Readers MUST reject files with `memoryKiB < 65536`, `iterations < 2`, `parallelism < 1`, or a salt shorter than 16 bytes. This stops an attacker from quietly weakening a vault.
-- Readers SHOULD reject `memoryKiB > 1048576`, to avoid running out of memory on phones.
+- Readers MUST reject `memoryKiB > 1048576`, `iterations > 64` or `parallelism > 64`, so a hostile file cannot hang the device or exhaust its memory.
 - Writers MUST generate a fresh salt and a fresh wrap nonce whenever they create a vault or change its master password.
 
 ## 4. Payload encryption
@@ -101,7 +101,6 @@ ciphertext, tag = AES-256-GCM-Encrypt(key = vaultKey, nonce = random 12 bytes, p
 ```
 
 - **Timestamps** are integer milliseconds since the Unix epoch, UTC.
-- **`masterPasswordChangedAt`** (optional, timestamp) records the last master password change. Sync uses it to adopt the most recent header. Writers omit it until the first change.
 - **`payload.vaultId` MUST equal `header.vaultId`.**
 - **Field values** are always strings. Formatting rules per kind:
   - `monthYear`: `MM/YY`
@@ -111,15 +110,20 @@ ciphertext, tag = AES-256-GCM-Encrypt(key = vaultKey, nonce = random 12 bytes, p
 - **Record states:**
   - active: `trashedAt` and `deletedAt` are both null
   - in Recently Deleted: `trashedAt` is set
-  - tombstone: `deletedAt` is set, `fields` is `{}`, `customFields` is `[]`, and `title` is `""`
+  - tombstone: `deletedAt` is set, `fields` is `{}`, `customFields` is `[]`, and `title` is `""`. `trashedAt` is kept if it was set.
+  - expiry tombstone: one whose `deletedAt` equals `trashedAt` + 30 days (2 592 000 000 ms). It comes from Recently Deleted expiring rather than from an explicit delete. Sync treats it slightly differently (DESIGN.md §10).
+- **Record IDs** MUST be unique within `records`. Readers MUST reject a payload with duplicates.
 - **Forward compatibility:**
   - Readers MUST keep JSON members and field IDs they don't recognize, and write them back unchanged.
   - If `schemaVersion` is newer than the reader supports, it MUST open the vault read-only.
 
-## 6. Changing the password and rotating the key
+## 6. Changing the master password
 
-- **Change password:** new salt, new KEK, re-wrap the *same* `vaultKey` with a new nonce, re-encrypt the payload under the new header bytes (new nonce), and write atomically.
-- **Rotate key:** a new random `vaultKey`, then the same steps as changing the password. Pre-shared keys for sync derived from the old key stop working.
+Changing the master password creates a new random `vaultKey`, a new salt, a new KEK and a new wrap nonce. The payload is then re-encrypted under the new header bytes with a new nonce, and the file is written atomically.
+
+The key is replaced, not merely re-wrapped, so that anyone who obtained the old key (old password plus an old copy) cannot decrypt files saved afterwards. Sync keys derived from the old key stop working.
+
+Implementations SHOULD re-encrypt their own local backups with the new key, and MUST NOT keep the pre-change file as a backup that opens with the old password.
 
 ## 7. Test vectors
 

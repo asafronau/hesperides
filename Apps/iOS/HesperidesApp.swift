@@ -4,7 +4,9 @@ import VaultCore
 
 @main
 struct HesperidesApp: App {
+    @UIApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
     @State private var model = AppModel()
+    @State private var privacyCover = PrivacyCover()
     @Environment(\.scenePhase) private var scenePhase
 
     var body: some Scene {
@@ -12,13 +14,10 @@ struct HesperidesApp: App {
             RootView()
                 .environment(model)
                 .background(ActivityTracker { model.noteActivity() })
-                .overlay {
-                    // Hide contents in the app switcher and whenever the app is not active.
-                    if scenePhase != .active && model.phase == .unlocked {
-                        PrivacyCover()
-                    }
-                }
                 .onChange(of: scenePhase) { _, phase in
+                    // Covers sheets too (it is a separate window above everything), so nothing
+                    // secret appears in the app switcher snapshot.
+                    privacyCover.setVisible(phase != .active && model.phase == .unlocked)
                     // Auto-lock keeps counting in the background; check it before showing anything.
                     if phase == .active { model.checkInactivity() }
                 }
@@ -26,13 +25,43 @@ struct HesperidesApp: App {
     }
 }
 
-private struct PrivacyCover: View {
-    var body: some View {
-        ZStack {
-            Rectangle().fill(.background)
-            AppMark()
+final class AppDelegate: NSObject, UIApplicationDelegate {
+    /// Third-party keyboards could read revealed secrets as they are typed; allow only the
+    /// system keyboard.
+    func application(_ application: UIApplication, shouldAllowExtensionPointIdentifier identifier: UIApplication.ExtensionPointIdentifier) -> Bool {
+        identifier != .keyboard
+    }
+}
+
+/// A window above the app's window (and its sheets) that hides the content.
+@MainActor
+final class PrivacyCover {
+    private var window: UIWindow?
+
+    func setVisible(_ visible: Bool) {
+        if visible {
+            guard window == nil,
+                  let scene = UIApplication.shared.connectedScenes.first(where: { $0 is UIWindowScene }) as? UIWindowScene
+            else { return }
+            let window = UIWindow(windowScene: scene)
+            window.windowLevel = .alert + 1
+            window.rootViewController = UIHostingController(rootView: CoverView())
+            window.isHidden = false
+            self.window = window
+        } else {
+            window?.isHidden = true
+            window = nil
         }
-        .ignoresSafeArea()
+    }
+
+    private struct CoverView: View {
+        var body: some View {
+            ZStack {
+                Rectangle().fill(.background)
+                AppMark()
+            }
+            .ignoresSafeArea()
+        }
     }
 }
 
