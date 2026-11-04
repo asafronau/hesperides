@@ -3,10 +3,7 @@ import VaultCore
 
 /// Sync with your other devices on the same network, or add a new device.
 struct SyncView: View {
-    enum Mode: Hashable, Identifiable {
-        case sync, addDevice
-        var id: Self { self }
-    }
+    typealias Mode = AppModel.SyncSheetMode
 
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
@@ -66,7 +63,7 @@ struct SyncView: View {
                         .padding(.vertical, 8)
                     }
                 } footer: {
-                    Text("The new device receives the encrypted vault and still needs your master password to open it. The code works once and expires in 3 minutes.")
+                    Text("The new device receives the encrypted vault and still needs your master password to open it. The code works once and expires in \(SyncCoordinator.pairingWindow.formatted(.units(allowed: [.minutes], width: .wide))).")
                 }
             }
 
@@ -77,7 +74,7 @@ struct SyncView: View {
         .formStyle(.grouped)
         .sheetChrome("Sync", cancelTitle: "Done", onCancel: { dismiss() })
         .macSheetSize(width: 460, minHeight: 380)
-        .task(id: mode) {
+        .onChange(of: mode, initial: true) { _, mode in
             switch mode {
             case .sync: sync.startSync()
             case .addDevice: sync.startPairingOffer()
@@ -93,6 +90,7 @@ struct JoinVaultView: View {
     @Environment(\.dismiss) private var dismiss
     @State private var selected: SyncBrowser.Peer?
     @State private var code = ""
+    @State private var joinTask: Task<Void, Never>?
 
     var body: some View {
         let sync = model.sync
@@ -121,10 +119,7 @@ struct JoinVaultView: View {
             Section("Pairing code") {
                 TextField("XXXX-XXXX-XXXX", text: $code)
                     .font(.title3.monospaced())
-                    .autocorrectionDisabled()
-                    #if os(iOS)
-                    .textInputAutocapitalization(.characters)
-                    #endif
+                    .codeEntry()
             }
 
             if let message = SyncStatusMessage(sync.status) {
@@ -132,19 +127,22 @@ struct JoinVaultView: View {
             }
         }
         .formStyle(.grouped)
-        .sheetChrome("Set Up from Another Device", onCancel: { dismiss() },
+        .sheetChrome("Set Up from Another Device", onCancel: { joinTask?.cancel(); dismiss() },
                      confirmTitle: "Receive",
                      canConfirm: selected != nil && SyncCrypto.normalizePairingCode(code) != nil,
                      working: sync.status.isWorking) {
-            guard let selected else { return }
-            Task {
-                await sync.join(selected, code: code)
-                if case .succeeded = sync.status { dismiss() }
+            guard let selected, joinTask == nil else { return }
+            joinTask = Task {
+                if await sync.join(selected, code: code) { dismiss() }
+                joinTask = nil
             }
         }
         .macSheetSize(width: 460, minHeight: 380)
         .onAppear { sync.startLookingForPairingOffers() }
-        .onDisappear { sync.stop() }
+        .onDisappear {
+            joinTask?.cancel()  // a vault that arrives after Cancel is not installed
+            sync.reset()
+        }
     }
 }
 
@@ -167,7 +165,7 @@ private struct SyncStatusMessage: View {
 
     init?(_ status: SyncCoordinator.Status) {
         switch status {
-        case .idle, .waiting: return nil
+        case .idle: return nil
         case .working(let text): (self.text, icon, color) = (text, "arrow.triangle.2.circlepath", .secondary)
         case .succeeded(let text): (self.text, icon, color) = (text, "checkmark.circle.fill", .green)
         case .failed(let text): (self.text, icon, color) = (text, "exclamationmark.triangle.fill", .orange)

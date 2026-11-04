@@ -12,7 +12,7 @@ struct RecordDetailView: View {
             VStack(alignment: .leading, spacing: 20) {
                 header(template)
 
-                let rows = fieldRows(template)
+                let rows = record.displayFields
                 if rows.isEmpty {
                     Text("No details yet.").foregroundStyle(.secondary)
                 } else {
@@ -44,15 +44,14 @@ struct RecordDetailView: View {
                             .foregroundStyle(record.favorite ? AnyShapeStyle(.yellow) : AnyShapeStyle(.primary))
                     }
                     .help(record.favorite ? "Remove from favorites" : "Add to favorites")
-                    .disabled(model.isReadOnly)
 
                     Button("Edit") { model.edit(record) }
                         .keyboardShortcut("e", modifiers: .command)
-                        .disabled(model.isReadOnly)
                 }
             }
         }
-        .confirmationDialog("Permanently delete “\(record.title)”?", isPresented: $confirmPurge) {
+        .disabled(model.isReadOnly)
+        .confirmationDialog("Permanently delete “\(record.displayTitle)”?", isPresented: $confirmPurge) {
             Button("Delete Permanently", role: .destructive) { model.purge(record.id) }
         } message: {
             Text("This cannot be undone.")
@@ -63,7 +62,7 @@ struct RecordDetailView: View {
         HStack(spacing: 14) {
             TemplateIcon(template: template, size: 48)
             VStack(alignment: .leading, spacing: 2) {
-                Text(record.title.isEmpty ? "Untitled" : record.title)
+                Text(record.displayTitle)
                     .font(.title.weight(.semibold))
                     .textSelection(.enabled)
                 Text(template.name)
@@ -76,37 +75,12 @@ struct RecordDetailView: View {
         VStack(alignment: .leading, spacing: 2) {
             Text("Created \(record.createdAt.formatted(date: .abbreviated, time: .shortened))")
             Text("Modified \(record.modifiedAt.formatted(date: .abbreviated, time: .shortened))")
-            if let trashed = record.trashedAt {
-                let purgeDate = trashed.addingTimeInterval(VaultPayload.trashRetention)
-                Text("Deleted \(trashed.formatted(date: .abbreviated, time: .shortened)). Removed permanently on \(purgeDate.formatted(date: .abbreviated, time: .omitted)).")
+            if let trashed = record.trashedAt, let removal = record.permanentDeletionDate {
+                Text("Deleted \(trashed.formatted(date: .abbreviated, time: .shortened)). Removed permanently on \(removal.formatted(date: .abbreviated, time: .omitted)).")
             }
         }
         .font(.caption)
         .foregroundStyle(.secondary)
-    }
-
-    struct Row: Identifiable {
-        let id: String
-        let label: String
-        let value: String
-        let kind: FieldKind
-    }
-
-    private func fieldRows(_ template: RecordTemplate) -> [Row] {
-        var rows: [Row] = []
-        for field in template.fields {
-            let value = record.value(field.id)
-            if !value.isEmpty { rows.append(Row(id: field.id, label: field.label, value: value, kind: field.kind)) }
-        }
-        // Fields from a newer template version: unknown meaning, so shown as secret.
-        for id in record.unknownFieldIDs {
-            let value = record.value(id)
-            if !value.isEmpty { rows.append(Row(id: "unknown-\(id)", label: id, value: value, kind: .password)) }
-        }
-        for custom in record.customFields where !custom.value.isEmpty {
-            rows.append(Row(id: custom.id.uuidString, label: custom.label.isEmpty ? "Field" : custom.label, value: custom.value, kind: custom.kind))
-        }
-        return rows
     }
 }
 
@@ -132,47 +106,35 @@ struct FieldRow: View {
                 if kind.isConcealed {
                     iconButton(revealed ? "eye.slash" : "eye", help: revealed ? "Hide" : "Reveal") { revealed.toggle() }
                 }
-                if kind == .url, let url = normalizedURL {
+                if kind == .url, let url = WebAddress.openableURL(value) {
                     iconButton("arrow.up.forward.square", help: "Open in browser") { openURL(url) }
                 }
-                iconButton("doc.on.doc", help: "Copy \(label)") { model.copy(copyValue, label: label) }
+                iconButton("doc.on.doc", help: "Copy \(label)") { copy() }
             }
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 10)
         .contentShape(Rectangle())
-        .onTapGesture(count: 2) { model.copy(copyValue, label: label) }
+        .onTapGesture(count: 2, perform: copy)
     }
 
-    private var copyValue: String { kind == .cardNumber ? value.filter(\.isNumber) : value }
+    private func copy() { model.copy(kind.copyable(value), label: label) }
 
     @ViewBuilder
     private var valueText: some View {
-        if kind.isConcealed && !revealed {
-            Text(Formatting.maskedValue(value, kind: kind))
+        if kind.isConcealed {
+            // No text selection on secrets: copying must go through the managed clipboard.
+            Text(revealed ? kind.displayed(value) : kind.masked(value))
                 .font(.body.monospaced())
-                .accessibilityLabel("\(label), hidden")
-        } else if kind.isConcealed {
-            // No text selection: copying must go through the managed clipboard (auto-clear).
-            Text(Formatting.displayValue(value, kind: kind))
-                .font(.body.monospaced())
+                .accessibilityLabel(revealed ? label : "\(label), hidden")
         } else if kind == .multiline {
             Text(value)
                 .textSelection(.enabled)
                 .fixedSize(horizontal: false, vertical: true)
         } else {
-            Text(Formatting.displayValue(value, kind: kind))
+            Text(kind.displayed(value))
                 .textSelection(.enabled)
         }
-    }
-
-    private var normalizedURL: URL? {
-        let trimmed = value.trimmingCharacters(in: .whitespaces)
-        guard !trimmed.isEmpty else { return nil }
-        let withScheme = trimmed.contains("://") ? trimmed : "https://" + trimmed
-        guard let url = URL(string: withScheme), let scheme = url.scheme?.lowercased(),
-              scheme == "https" || scheme == "http" else { return nil }
-        return url
     }
 
     private func iconButton(_ systemImage: String, help: String, action: @escaping () -> Void) -> some View {

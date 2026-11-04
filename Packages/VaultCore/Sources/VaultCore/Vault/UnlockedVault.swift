@@ -6,7 +6,8 @@ import Foundation
 public struct UnlockedVault: Sendable {
     public private(set) var header: VaultHeader
     private var vaultKey: SymmetricKey
-    public var payload: VaultPayload
+    /// The decrypted contents. Change them with `update(_:)`, which refuses read-only vaults.
+    public internal(set) var payload: VaultPayload
     /// True when the payload's schema is newer than this app understands (VAULT_FORMAT.md §5).
     public let isReadOnly: Bool
 
@@ -47,7 +48,13 @@ public struct UnlockedVault: Sendable {
         )
     }
 
-    // MARK: Save
+    // MARK: Edit / save
+
+    /// Applies a change to the payload. Throws `.readOnly` for vaults from a newer app version.
+    public mutating func update<T>(_ change: (inout VaultPayload) throws -> T) throws -> T {
+        guard !isReadOnly else { throw VaultError.readOnly }
+        return try change(&payload)
+    }
 
     /// The complete encrypted file for the current state, with a fresh payload nonce.
     public func sealed(random: some RandomSource = SystemRandomSource()) throws(VaultError) -> Data {
@@ -69,6 +76,7 @@ public struct UnlockedVault: Sendable {
 
         static func make(password: String, vaultID: UUID, kdf: KDFParameters?, random: some RandomSource) throws(VaultError) -> Credentials {
             let kdf = kdf ?? .makeDefault(random: random)
+            try kdf.validate()  // never create a vault that could not be opened again
             let vaultKey = SymmetricKey(data: random.bytes(count: VaultFile.keyLength))
             let kek = try VaultFile.deriveKEK(password: password, parameters: kdf)
             let wrap = VaultFile.wrap(vaultKey: vaultKey, kek: kek, vaultID: vaultID, nonce: random.bytes(count: VaultFile.nonceLength))
@@ -107,8 +115,9 @@ public struct UnlockedVault: Sendable {
         vaultKey = credentials.vaultKey
     }
 
-    /// `makeNewCredentials` + `adopt` in one step.
-    public mutating func changePassword(
+    /// `makeNewCredentials` + `adopt` in one step (tests). The app persists a change with
+    /// `VaultRepository.commitPasswordChange(from:to:)`, which also handles the backups.
+    mutating func changePassword(
         current: String,
         new: String,
         kdf: KDFParameters? = nil,
@@ -159,8 +168,11 @@ extension UnlockedVault {
     /// Merges a sibling's records into this vault (DESIGN.md §10). The header is never taken
     /// from the sibling. Returns the number of records added or updated.
     public mutating func merge(sibling other: UnlockedVault) throws(VaultError) -> Int {
-        guard !isReadOnly else { throw .readOnly }
         guard other.vaultID == vaultID else { throw .vaultIDMismatch }
-        return payload.merge(other.payload)
+        do {
+            return try update { $0.merge(other.payload) }
+        } catch {
+            throw .readOnly
+        }
     }
 }

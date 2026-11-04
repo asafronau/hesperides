@@ -64,8 +64,18 @@ enum Extras {
 }
 
 extension Date {
-    /// Integer milliseconds since the Unix epoch (the on-disk timestamp format).
-    public var unixMilliseconds: Int64 { Int64((timeIntervalSince1970 * 1000).rounded(.down)) }
+    /// Valid on-disk timestamps: 1970-01-01 to 9999-12-31 (VAULT_FORMAT.md §5). Bounding them
+    /// keeps arithmetic and re-encoding safe for any file that decodes.
+    static let maximumTimestamp: Int64 = 253_402_300_799_999
+    static let timestampRange: ClosedRange<Int64> = 0...maximumTimestamp
+
+    /// Integer milliseconds since the Unix epoch (the on-disk timestamp format), clamped to
+    /// `timestampRange`.
+    public var unixMilliseconds: Int64 {
+        let ms = (timeIntervalSince1970 * 1000).rounded(.down)
+        guard ms.isFinite else { return 0 }
+        return Int64(min(max(ms, 0), Double(Self.maximumTimestamp)))
+    }
 
     public init(unixMilliseconds ms: Int64) {
         self.init(timeIntervalSince1970: Double(ms) / 1000)
@@ -79,11 +89,18 @@ extension Date {
 
 extension KeyedDecodingContainer {
     func decodeDate(_ key: Key) throws -> Date {
-        Date(unixMilliseconds: try decode(Int64.self, forKey: key))
+        try Self.checkedDate(decode(Int64.self, forKey: key), key: key, in: self)
     }
 
     func decodeDateIfPresent(_ key: Key) throws -> Date? {
-        try decodeIfPresent(Int64.self, forKey: key).map(Date.init(unixMilliseconds:))
+        try decodeIfPresent(Int64.self, forKey: key).map { try Self.checkedDate($0, key: key, in: self) }
+    }
+
+    private static func checkedDate(_ ms: Int64, key: Key, in container: Self) throws -> Date {
+        guard Date.timestampRange.contains(ms) else {
+            throw DecodingError.dataCorruptedError(forKey: key, in: container, debugDescription: "timestamp out of range")
+        }
+        return Date(unixMilliseconds: ms)
     }
 }
 

@@ -32,16 +32,16 @@ enum UIDemo {
         await pause(); snap("02-empty")
 
         let card = Record(template: Templates.card, title: "Demo Visa", fields: [
-            "number": "4111111111111111", "expiration": "12/29", "securityCode": "123", "pin": "4321",
-            "cardholderName": "Jane Doe", "notes": "Fake test card",
+            Templates.FieldID.number: "4111111111111111", Templates.FieldID.expiration: "12/29", Templates.FieldID.securityCode: "123", Templates.FieldID.pin: "4321",
+            Templates.FieldID.cardholderName: "Jane Doe", Templates.FieldID.notes: "Fake test card",
         ], favorite: true)
-        let password = Record(template: Templates.password, title: "Home Wi-Fi", fields: ["password": "fake-wifi-pass", "notes": "Router in the hallway"])
-        let note = Record(template: Templates.note, title: "Recovery Codes", fields: ["notes": "1111-2222\n3333-4444\n(fake)"])
+        let password = Record(template: Templates.password, title: "Home Wi-Fi", fields: [Templates.FieldID.password: "fake-wifi-pass", Templates.FieldID.notes: "Router in the hallway"])
+        let note = Record(template: Templates.note, title: "Recovery Codes", fields: [Templates.FieldID.notes: "1111-2222\n3333-4444\n(fake)"])
         let login = Record(template: Templates.login, title: "Example Mail", fields: [
-            "username": "jane@example.com", "password": "Fake-P4ss!word", "website": "mail.example.com",
-            "notes": "Two-factor enabled.",
+            Templates.FieldID.username: "jane@example.com", Templates.FieldID.password: "Fake-P4ss!word", Templates.FieldID.website: "mail.example.com",
+            Templates.FieldID.notes: "Two-factor enabled.",
         ], customFields: [CustomField(label: "Security question", kind: .text, value: "Fake answer")])
-        for record in [card, password, note, login] { model.saveRecord(record, isNew: true) }
+        for record in [card, password, note, login] { add(model, record) }
         await pause(); snap("03-login-detail")
         dumpTables("03-login-detail")
 
@@ -50,11 +50,11 @@ enum UIDemo {
 
         model.edit(login)
         await pause(); snap("05-edit")
-        model.editing = nil
+        model.presentation.editing = nil
 
-        model.showGenerator = true
+        model.presentation.showGenerator = true
         await pause(); snap("06-generator")
-        model.showGenerator = false
+        model.presentation.showGenerator = false
 
         model.copy("Fake-P4ss!word", label: "Password")
         await pause(0.4); snap("07-toast")
@@ -76,23 +76,23 @@ enum UIDemo {
         try? FileManager.default.createDirectory(at: out, withIntermediateDirectories: true)
         do { try await model.createVault(password: "demo password") } catch { print("UIDemo: create failed: \(error)"); return }
         for title in ["Demo Bank", "Demo Email", "Demo Wi-Fi"] {
-            model.saveRecord(Record(template: Templates.login, title: title, fields: ["username": "jane@example.com", "password": "fake-\(title.count)"]), isNew: true)
+            add(model, Record(template: Templates.login, title: title, fields: [Templates.FieldID.username: "jane@example.com", Templates.FieldID.password: "fake-\(title.count)"]))
         }
-        model.syncSheet = .addDevice
+        model.presentation.syncSheet = .addDevice
         var paired = false
         var addedAfterPairing = false
         while true {
             await pause(1)
             model.noteActivity()  // keep the demo vault unlocked
             let status = "\(model.sync.status)"
-            if !paired, status.contains("succeeded") {
+            if !paired, case .succeeded = model.sync.status {
                 paired = true
                 snap("sync-paired")
-                model.syncSheet = nil
+                model.presentation.syncSheet = nil
                 await pause(1)
-                model.saveRecord(Record(template: Templates.note, title: "Added on Mac after pairing", fields: ["notes": "fake"]), isNew: true)
+                add(model, Record(template: Templates.note, title: "Added on Mac after pairing", fields: [Templates.FieldID.notes: "fake"]))
                 addedAfterPairing = true
-                model.syncSheet = .sync
+                model.presentation.syncSheet = .sync
             }
             let titles = model.payload?.activeRecords.map(\.title).sorted().joined(separator: "|") ?? "-"
             let report = """
@@ -121,6 +121,10 @@ enum UIDemo {
         }
         walk(root)
         try? lines.joined(separator: "\n").write(to: outputDirectory.appending(path: "\(name)-tables.txt"), atomically: true, encoding: .utf8)
+    }
+
+    private static func add(_ model: AppModel, _ record: Record) {
+        model.saveRecord(record, from: AppModel.EditSession(record: record, isNew: true))
     }
 
     private static func pause(_ seconds: Double = 1.0) async {

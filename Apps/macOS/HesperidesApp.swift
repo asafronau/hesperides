@@ -43,9 +43,9 @@ struct AppCommands: Commands {
             }
         }
         CommandMenu("Vault") {
-            Button("Sync…") { model.syncSheet = .sync }
+            Button("Sync…") { model.presentation.syncSheet = .sync }
                 .disabled(model.phase != .unlocked)
-            Button("Password Generator…") { model.showGenerator = true }
+            Button("Password Generator…") { model.presentation.showGenerator = true }
                 .keyboardShortcut("g", modifiers: [.command, .shift])
                 .disabled(model.phase != .unlocked)
             Divider()

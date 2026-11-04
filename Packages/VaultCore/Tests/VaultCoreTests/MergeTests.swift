@@ -113,6 +113,28 @@ import Testing
         #expect(ab.records == ba.records)
     }
 
+    /// Three devices, merged in different orders, must end up identical (the rule is a total
+    /// order). A: expiry tombstone. B: restored after trashing. C: trashed and purged later.
+    @Test func threeDevicesConvergeInAnyOrder() {
+        let base = Record(template: Templates.login, title: "x", now: t0)
+        var start = payload(base)
+        start.trash(base.id, now: t0.addingTimeInterval(1))
+        var a = start; a.purgeExpiredTrash(now: t0.addingTimeInterval(1 + VaultPayload.trashRetention))
+        var b = start; b.restore(base.id, now: t0.addingTimeInterval(100))
+        var c = start; c.purge(base.id, now: t0.addingTimeInterval(200))
+
+        func merged(_ order: [VaultPayload]) -> Record? {
+            var result = order[0]
+            for p in order.dropFirst() { result.merge(p) }
+            return result.record(base.id)
+        }
+        let orders = [[a, b, c], [a, c, b], [b, a, c], [b, c, a], [c, a, b], [c, b, a]]
+        let results = orders.map(merged)
+        #expect(Set(results.map { $0?.deletedAt }).count == 1)
+        #expect(results.allSatisfy { $0 == results[0] })
+        #expect(results[0]?.isTombstone == true)  // C's purge is the latest action
+    }
+
     @Test func newRecordsAreAdded() {
         var local = payload()
         let remote = payload(Record(template: Templates.note, title: "A", now: t0), Record(template: Templates.note, title: "B", now: t0))

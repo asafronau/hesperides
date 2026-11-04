@@ -49,7 +49,7 @@ import Testing
         #expect(try PasswordGenerator.generate(options).allSatisfy({ $0.isNumber }))
     }
 
-    @Test func errors() {
+    @Test func noSetsOrEmptyAllowlistIsAnError() {
         var options = GeneratorOptions()
         options.letters = false; options.digits = false; options.special = false
         #expect(throws: PasswordGeneratorError.noCharacterSets) { try PasswordGenerator.generate(options) }
@@ -72,14 +72,14 @@ import Testing
         for (_, n) in counts { #expect(abs(n - 6400) < 400) }
     }
 
-    @Test func entropy() {
+    @Test func entropyIsLengthTimesLog2Pool() {
         var options = GeneratorOptions()
         options.special = false
         // 62-symbol pool × 16 ≈ 95.3 bits
         #expect(abs(PasswordGenerator.entropyBits(for: options) - 16 * log2(62.0)) < 0.001)
     }
 
-    @Test func strengthMeter() {
+    @Test func strengthMeterRanksObviousCases() {
         #expect(PasswordStrength.estimate("") == .veryWeak)
         #expect(PasswordStrength.estimate("password") < .fair)
         #expect(PasswordStrength.estimate("aaaaaaaaaaaaaaaaaaaa") < .fair)

@@ -104,6 +104,7 @@ private struct BackupSection: View {
     @State private var pendingImport: Data?
     @State private var showBackups = false
     @State private var backupCount = 0
+    @State private var error: String?
 
     var body: some View {
         Section {
@@ -113,7 +114,7 @@ private struct BackupSection: View {
                         exportDocument = VaultDocument(data: try model.sealedVault())
                         exporting = true
                     } catch {
-                        model.alertMessage = error.localizedDescription
+                        self.error = error.localizedDescription
                     }
                 }
             }
@@ -135,14 +136,14 @@ private struct BackupSection: View {
             contentType: .hesperidesVault,
             defaultFilename: "Hesperides \(Date().formatted(.iso8601.year().month().day())).hesp"
         ) { result in
-            if case .failure(let error) = result { model.alertMessage = error.localizedDescription }
+            if case .failure(let failure) = result { error = failure.localizedDescription }
             exportDocument = nil
         }
         .fileImporter(isPresented: $importing, allowedContentTypes: [.hesperidesVault, .data]) { result in
             do {
                 pendingImport = try readSecurityScoped(result.get())
             } catch {
-                model.alertMessage = error.localizedDescription
+                self.error = error.localizedDescription
             }
         }
         .sheet(isPresented: Binding(get: { pendingImport != nil }, set: { if !$0 { pendingImport = nil } })) {
@@ -150,6 +151,7 @@ private struct BackupSection: View {
         }
         .sheet(isPresented: $showBackups) { BackupsView() }
         .onAppear { backupCount = model.repository.listBackups().count }
+        .errorAlert($error)
     }
 }
 
@@ -171,10 +173,9 @@ struct ChangePasswordView: View {
     @State private var current = ""
     @State private var new = ""
     @State private var confirmation = ""
-    @State private var working = false
-    @State private var error: String?
+    @State private var action = AsyncAction()
 
-    private var canChange: Bool { !current.isEmpty && !new.isEmpty && new == confirmation }
+    private var canChange: Bool { !current.isEmpty && NewPasswordFields.isComplete(new, confirmation) }
 
     var body: some View {
         Form {
@@ -182,41 +183,38 @@ struct ChangePasswordView: View {
                 SecureField("Current master password", text: $current)
             }
             Section {
-                SecureField("New master password", text: $new)
-                StrengthMeter(password: new)
-                SecureField("Repeat new master password", text: $confirmation)
-                    .onSubmit(change)
+                NewPasswordFields(label: "New master password", password: $new, confirmation: $confirmation, onSubmit: change)
             } footer: {
-                if !confirmation.isEmpty && new != confirmation {
-                    Text("New passwords don't match.").foregroundStyle(.red)
-                } else if let error {
+                if let error = action.error {
                     Text(error).foregroundStyle(.red)
+                } else {
+                    Text("Sync your other devices first: afterwards they need to be added again.")
                 }
             }
         }
         .formStyle(.grouped)
         .sheetChrome("Change Master Password", onCancel: { dismiss() },
-                     confirmTitle: "Change", canConfirm: canChange, working: working, onConfirm: change)
+                     confirmTitle: "Change", canConfirm: canChange, working: action.isRunning, onConfirm: change)
         .macSheetSize(width: 400)
-        .disabled(working)
+        .disabled(action.isRunning)
     }
 
     private func change() {
-        guard canChange, !working else { return }
-        working = true
-        error = nil
-        Task {
-            defer { working = false }
+        guard canChange else { return }
+        action.run {
             do {
                 try await model.changePassword(current: current, new: new)
-                model.showToast("Master password changed. Add your other devices again to keep syncing.")
-                dismiss()
             } catch VaultError.wrongPasswordOrCorrupted {
-                error = "The current master password is incorrect."
-            } catch {
-                self.error = error.localizedDescription
+                throw ChangePasswordError.wrongCurrentPassword
             }
+            model.showToast("Master password changed. Add your other devices again to keep syncing.")
+            dismiss()
         }
+    }
+
+    private enum ChangePasswordError: LocalizedError {
+        case wrongCurrentPassword
+        var errorDescription: String? { "The current master password is incorrect." }
     }
 }
 
@@ -225,8 +223,7 @@ private struct ImportPasswordView: View {
     @Environment(\.dismiss) private var dismiss
     let file: Data
     @State private var password = ""
-    @State private var working = false
-    @State private var error: String?
+    @State private var action = AsyncAction()
 
     var body: some View {
         Form {
@@ -234,7 +231,7 @@ private struct ImportPasswordView: View {
                 SecureField("Master password of the imported file", text: $password)
                     .onSubmit(importFile)
             } footer: {
-                if let error {
+                if let error = action.error {
                     Text(error).foregroundStyle(.red)
                 } else {
                     Text("Items are merged into this vault. For items in both, the most recently changed version wins.")
@@ -243,39 +240,16 @@ private struct ImportPasswordView: View {
         }
         .formStyle(.grouped)
         .sheetChrome("Import and Merge", onCancel: { dismiss() },
-                     confirmTitle: "Import", canConfirm: !password.isEmpty, working: working, onConfirm: importFile)
+                     confirmTitle: "Import", canConfirm: !password.isEmpty, working: action.isRunning, onConfirm: importFile)
         .macSheetSize(width: 420)
     }
 
     private func importFile() {
-        guard !password.isEmpty, !working else { return }
-        working = true
-        error = nil
-        Task {
-            defer { working = false }
-            do {
-                let changed = try await model.importAndMerge(file: file, password: password)
-                model.showToast("Imported \(changed) item\(changed == 1 ? "" : "s").")
-                dismiss()
-            } catch {
-                self.error = error.localizedDescription
-            }
+        guard !password.isEmpty else { return }
+        action.run {
+            let changed = try await model.importAndMerge(file: file, password: password)
+            model.showToast("Imported \(itemCount(changed)).")
+            dismiss()
         }
-    }
-}
-
-nonisolated struct VaultDocument: FileDocument {
-    static let readableContentTypes: [UTType] = [.hesperidesVault]
-    let data: Data
-
-    init(data: Data) { self.data = data }
-
-    init(configuration: ReadConfiguration) throws {
-        guard let data = configuration.file.regularFileContents else { throw CocoaError(.fileReadCorruptFile) }
-        self.data = data
-    }
-
-    func fileWrapper(configuration: WriteConfiguration) throws -> FileWrapper {
-        FileWrapper(regularFileWithContents: data)
     }
 }

@@ -61,20 +61,20 @@ struct MainView: View {
             }
         }
         .overlay(alignment: .bottom) {
-            if let toast = model.toast { ToastView(message: toast) }
+            if let toast = model.presentation.toast { ToastView(message: toast) }
         }
-        .animation(.snappy, value: model.toast)
-        .sheet(item: $model.editing) { session in
+        .animation(.snappy, value: model.presentation.toast)
+        .sheet(item: $model.presentation.editing) { session in
             RecordEditView(session: session)
         }
-        .sheet(isPresented: $model.showGenerator) {
+        .sheet(isPresented: $model.presentation.showGenerator) {
             GeneratorSheet(mode: .standalone, options: model.settings.generator)
         }
-        .sheet(item: $model.syncSheet) { mode in
+        .sheet(item: $model.presentation.syncSheet) { mode in
             SyncView(initialMode: mode)
         }
         #if os(iOS)
-        .sheet(isPresented: $model.showSettings) {
+        .sheet(isPresented: $model.presentation.showSettings) {
             SettingsView()
         }
         #endif
@@ -109,11 +109,11 @@ struct MainToolbar: ToolbarContent {
         }
         #if os(macOS)
         ToolbarItemGroup(placement: .primaryAction) {
-            Button { model.showGenerator = true } label: {
+            Button { model.presentation.showGenerator = true } label: {
                 Label("Password Generator", systemImage: "wand.and.stars")
             }
             .help("Password generator")
-            Button { model.syncSheet = .sync } label: {
+            Button { model.presentation.syncSheet = .sync } label: {
                 Label("Sync", systemImage: "arrow.triangle.2.circlepath")
             }
             .help("Sync with your other devices")
@@ -125,13 +125,13 @@ struct MainToolbar: ToolbarContent {
         #else
         ToolbarItem(placement: .topBarTrailing) {
             Menu {
-                Button { model.showGenerator = true } label: {
+                Button { model.presentation.showGenerator = true } label: {
                     Label("Password Generator", systemImage: "wand.and.stars")
                 }
-                Button { model.syncSheet = .sync } label: {
+                Button { model.presentation.syncSheet = .sync } label: {
                     Label("Sync", systemImage: "arrow.triangle.2.circlepath")
                 }
-                Button { model.showSettings = true } label: {
+                Button { model.presentation.showSettings = true } label: {
                     Label("Settings", systemImage: "gearshape")
                 }
             } label: {
@@ -218,7 +218,7 @@ struct RecordListView: View {
             }
         }
         .toolbar {
-            if filter == .trash && !records.isEmpty {
+            if filter == .trash && !records.isEmpty && !model.isReadOnly {
                 ToolbarItem {
                     Button("Empty", role: .destructive) { confirmEmptyTrash = true }
                         .help("Permanently delete all items in Recently Deleted")
@@ -241,7 +241,9 @@ struct RecordListView: View {
 
     @ViewBuilder
     private func contextMenu(for record: Record) -> some View {
-        if record.isTrashed {
+        if model.isReadOnly {
+            EmptyView()
+        } else if record.isTrashed {
             Button("Restore") { model.restore(record.id) }
             Button("Delete Permanently", role: .destructive) { model.purge(record.id) }
         } else {
@@ -263,9 +265,9 @@ struct RecordRow: View {
         HStack(spacing: 10) {
             TemplateIcon(template: record.template)
             VStack(alignment: .leading, spacing: 2) {
-                Text(record.title.isEmpty ? "Untitled" : record.title)
+                Text(record.displayTitle)
                     .lineLimit(1)
-                let subtitle = Formatting.subtitle(for: record)
+                let subtitle = record.listSubtitle
                 if !subtitle.isEmpty {
                     Text(subtitle)
                         .font(.caption)

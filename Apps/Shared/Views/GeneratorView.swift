@@ -27,7 +27,6 @@ struct GeneratorSheet: View {
                 HStack(spacing: 8) {
                     Text(password.isEmpty ? " " : password)
                         .font(.system(.title3, design: .monospaced))
-                        .textSelection(.enabled)
                         .lineLimit(2)
                         .minimumScaleFactor(0.6)
                         .frame(maxWidth: .infinity, alignment: .leading)
@@ -85,7 +84,7 @@ struct GeneratorSheet: View {
             }
         }
         .formStyle(.grouped)
-        .modifier(GeneratorChrome(mode: mode, password: password, onClose: close, copy: {
+        .modifier(GeneratorChrome(mode: mode, password: password, onClose: { dismiss() }, copy: {
             model.copy(password, label: "Password")
         }))
         .macSheetSize(width: 440)
@@ -108,10 +107,8 @@ struct GeneratorSheet: View {
     }
 
     private func persistOptions() {
-        if !model.isReadOnly { model.updateSettings { $0.generator = options } }
+        model.updateSettings { $0.generator = options }
     }
-
-    private func close() { dismiss() }
 }
 
 private struct GeneratorChrome: ViewModifier {
@@ -121,19 +118,14 @@ private struct GeneratorChrome: ViewModifier {
     let copy: () -> Void
 
     func body(content: Content) -> some View {
-        switch mode {
-        case .standalone:
-            content.sheetChrome("Password Generator", cancelTitle: "Done", onCancel: onClose,
-                                confirmTitle: "Copy", canConfirm: !password.isEmpty) {
-                copy()
-                onClose()
-            }
-        case .pick(let use):
-            content.sheetChrome("Password Generator", onCancel: onClose,
-                                confirmTitle: "Use Password", canConfirm: !password.isEmpty) {
-                use(password)
-                onClose()
-            }
+        let (cancel, confirm, action): (String, String, () -> Void) = switch mode {
+        case .standalone: ("Done", "Copy", copy)
+        case .pick(let use): ("Cancel", "Use Password", { use(password) })
+        }
+        content.sheetChrome("Password Generator", cancelTitle: cancel, onCancel: onClose,
+                            confirmTitle: confirm, canConfirm: !password.isEmpty) {
+            action()
+            onClose()
         }
     }
 }

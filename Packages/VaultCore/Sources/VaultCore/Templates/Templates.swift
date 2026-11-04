@@ -18,8 +18,11 @@ public struct FieldKind: RawRepresentable, Codable, Hashable, Sendable {
     /// Kinds offered when adding a custom field.
     public static let customFieldKinds: [FieldKind] = [.text, .password, .pin, .multiline, .url, .email]
 
-    /// Hidden until revealed.
-    public var isConcealed: Bool { self == .password || self == .pin || self == .cardNumber }
+    /// Kinds known to hold nothing secret.
+    static let plainKinds: Set<FieldKind> = [.text, .multiline, .monthYear, .url, .email]
+
+    /// Hidden until revealed. Unknown kinds (from a newer version) are treated as secret.
+    public var isConcealed: Bool { !Self.plainKinds.contains(self) }
 
     /// Included in search. Concealed values are never searched.
     public var isSearchable: Bool { !isConcealed }

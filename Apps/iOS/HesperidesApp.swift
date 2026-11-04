@@ -34,7 +34,6 @@ final class AppDelegate: NSObject, UIApplicationDelegate {
 }
 
 /// A window above the app's window (and its sheets) that hides the content.
-@MainActor
 final class PrivacyCover {
     private var window: UIWindow?
 

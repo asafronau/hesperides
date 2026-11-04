@@ -1,6 +1,6 @@
 # Hesperides Vault Format, version 1
 
-Status: draft. This is the normative spec: any implementation that follows it and passes the test vectors (§7) can read and write Hesperides vaults. The key words MUST, SHOULD and MAY are used as in RFC 2119.
+Status: draft. This is the normative spec: any implementation that follows it and passes the test vectors (§8) can read and write Hesperides vaults. The key words MUST, SHOULD and MAY are used as in RFC 2119.
 
 File extension: `.hesp`. Integers are unsigned and big-endian. "base64" means standard base64 with padding (RFC 4648 §4).
 
@@ -100,7 +100,7 @@ ciphertext, tag = AES-256-GCM-Encrypt(key = vaultKey, nonce = random 12 bytes, p
 }
 ```
 
-- **Timestamps** are integer milliseconds since the Unix epoch, UTC.
+- **Timestamps** are integer milliseconds since the Unix epoch, UTC, between 0 and 253 402 300 799 999 (year 9999). Readers MUST reject a payload with a timestamp outside that range.
 - **`payload.vaultId` MUST equal `header.vaultId`.**
 - **Field values** are always strings. Formatting rules per kind:
   - `monthYear`: `MM/YY`
@@ -111,7 +111,7 @@ ciphertext, tag = AES-256-GCM-Encrypt(key = vaultKey, nonce = random 12 bytes, p
   - active: `trashedAt` and `deletedAt` are both null
   - in Recently Deleted: `trashedAt` is set
   - tombstone: `deletedAt` is set, `fields` is `{}`, `customFields` is `[]`, and `title` is `""`. `trashedAt` is kept if it was set.
-  - expiry tombstone: one whose `deletedAt` equals `trashedAt` + 30 days (2 592 000 000 ms). It comes from Recently Deleted expiring rather than from an explicit delete. Sync treats it slightly differently (DESIGN.md §10).
+  - expiry tombstone: one whose `deletedAt` equals `trashedAt` + 30 days (2 592 000 000 ms). It comes from Recently Deleted expiring rather than from an explicit delete. It keeps the `modifiedAt` the record had when it was trashed.
 - **Record IDs** MUST be unique within `records`. Readers MUST reject a payload with duplicates.
 - **Forward compatibility:**
   - Readers MUST keep JSON members and field IDs they don't recognize, and write them back unchanged.
@@ -125,7 +125,24 @@ The key is replaced, not merely re-wrapped, so that anyone who obtained the old 
 
 Implementations SHOULD re-encrypt their own local backups with the new key, and MUST NOT keep the pre-change file as a backup that opens with the old password.
 
-## 7. Test vectors
+## 7. Merging (sync and import)
+
+Two versions of the same record (same `id`) are merged by this total order, so every implementation picks the same winner:
+
+1. The version with the greater `modifiedAt` wins.
+2. On equal `modifiedAt`, a tombstone wins over a record that is not a tombstone.
+3. Otherwise, the version whose canonical JSON encoding is greater byte by byte (unsigned lexicographic order) wins.
+
+The canonical encoding:
+- object keys sorted by their UTF-8 bytes
+- no insignificant whitespace
+- `/` not escaped
+- strings in UTF-8, with only the escapes JSON requires
+- numbers as integers
+
+Explicit deletes MUST set `modifiedAt` to the deletion time. Trash expiry MUST NOT change `modifiedAt`.
+
+## 8. Test vectors
 
 [`Packages/VaultCore/Tests/VaultCoreTests/Fixtures/vectors/v1-vectors.json`](../Packages/VaultCore/Tests/VaultCoreTests/Fixtures/vectors/v1-vectors.json) contains fake-data vectors. Each one gives these inputs:
 - a password, given exactly as typed. One vector uses an NFD-encoded password, to test normalization.

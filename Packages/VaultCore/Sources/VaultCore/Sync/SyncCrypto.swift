@@ -104,6 +104,14 @@ public struct SyncAdvertisement: Equatable, Sendable {
     /// Short code shown next to the device kind, so the user can match devices.
     public var displayCode: String { String(instance.prefix(4)).uppercased() }
 
+    /// e.g. "Mac · 3F9A"
+    public var displayName: String { "\(kind) · \(displayCode)" }
+
+    /// How a device with `instance` and `kind` appears to others.
+    public static func displayName(instance: String, kind: String) -> String {
+        pairing(instance: instance, kind: kind).displayName
+    }
+
     public var txtRecord: [String: String] {
         var txt = ["mode": mode.rawValue, "id": instance, "kind": kind]
         if let nonce { txt["nonce"] = nonce }

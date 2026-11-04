@@ -272,7 +272,7 @@ public final class SyncBrowser: @unchecked Sendable {
         public let advertisement: SyncAdvertisement
         public var id: String { advertisement.instance }
         /// e.g. "Mac · 3F9A"
-        public var displayName: String { "\(advertisement.kind) · \(advertisement.displayCode)" }
+        public var displayName: String { advertisement.displayName }
 
         public static func == (a: Peer, b: Peer) -> Bool { a.id == b.id && a.endpoint == b.endpoint }
         public func hash(into hasher: inout Hasher) { hasher.combine(id) }

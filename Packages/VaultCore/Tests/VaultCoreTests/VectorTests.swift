@@ -3,7 +3,7 @@ import Foundation
 import Testing
 @testable import VaultCore
 
-/// Format test vectors (VAULT_FORMAT.md §7). Other implementations (e.g. Android) must
+/// Format test vectors (VAULT_FORMAT.md §8). Other implementations (e.g. Android) must
 /// reproduce `expectedKEK` and `expectedFile` exactly from the inputs.
 ///
 /// Regenerate after an intentional format change with:
@@ -40,10 +40,10 @@ struct FormatVector: Codable {
             FormatVector(
                 description: description,
                 password: password,
-                kdf: .init(memoryKiB: 65536, iterations: 2, parallelism: parallelism, salt: Data(repeating: seed, count: 16).hex),
-                vaultKey: Data((0..<32).map { UInt8($0) &+ seed }).hex,
-                wrapNonce: Data(repeating: seed &+ 1, count: 12).hex,
-                payloadNonce: Data(repeating: seed &+ 2, count: 12).hex,
+                kdf: .init(memoryKiB: 65536, iterations: 2, parallelism: parallelism, salt: Data(repeating: seed, count: 16).hexString),
+                vaultKey: Data((0..<32).map { UInt8($0) &+ seed }).hexString,
+                wrapNonce: Data(repeating: seed &+ 1, count: 12).hexString,
+                payloadNonce: Data(repeating: seed &+ 2, count: 12).hexString,
                 headerJSON: "", payloadJSON: payload, expectedKEK: "", expectedFile: ""
             )
         }
@@ -63,13 +63,13 @@ struct FormatVector: Codable {
         let wrap = VaultFile.wrap(vaultKey: SymmetricKey(data: Data(hex: v.vaultKey)), kek: kek, vaultID: vaultID, nonce: Data(hex: v.wrapNonce))
         let header = VaultHeader(vaultID: vaultID, kdf: kdf, keyWrap: wrap)
         v.headerJSON = String(decoding: try! VaultFile.jsonEncoder.encode(header), as: UTF8.self)
-        v.expectedKEK = kek.withUnsafeBytes { Data($0) }.hex
+        v.expectedKEK = kek.withUnsafeBytes { Data($0) }.hexString
         v.expectedFile = VaultFile.seal(
             payloadJSON: Data(v.payloadJSON.utf8),
             vaultKey: SymmetricKey(data: Data(hex: v.vaultKey)),
             headerBytes: VaultFile.headerBytes(headerJSON: Data(v.headerJSON.utf8)),
             nonce: Data(hex: v.payloadNonce)
-        ).hex
+        ).hexString
         return v
     }
 
@@ -93,7 +93,7 @@ struct FormatVector: Codable {
             let parsed = try VaultFile.parse(file)
             #expect(parsed.headerBytes == VaultFile.headerBytes(headerJSON: Data(v.headerJSON.utf8)))
             let kek = try VaultFile.deriveKEK(password: v.password, parameters: parsed.header.kdf)
-            #expect(kek.withUnsafeBytes { Data($0) }.hex == v.expectedKEK, "\(v.description): KEK")
+            #expect(kek.withUnsafeBytes { Data($0) }.hexString == v.expectedKEK, "\(v.description): KEK")
             let opened = try UnlockedVault.open(file: file, password: v.password)
             #expect(String(decoding: opened.payload.encoded(), as: UTF8.self) == v.payloadJSON, "\(v.description): payload")
 

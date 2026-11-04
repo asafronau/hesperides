@@ -8,6 +8,7 @@ struct RecordEditView: View {
     @State private var draft: Record
     @State private var generatorTarget: GeneratorTarget?
     @State private var confirmDiscard = false
+    @State private var confirmOverwrite = false
 
     struct GeneratorTarget: Identifiable {
         enum Field { case template(String), custom(UUID) }
@@ -21,7 +22,7 @@ struct RecordEditView: View {
     }
 
     private var hasChanges: Bool { draft != session.record }
-    private var canSave: Bool { !draft.title.trimmingCharacters(in: .whitespaces).isEmpty }
+    private var canSave: Bool { !draft.normalizedForSave().title.isEmpty }
 
     var body: some View {
         let template = draft.template
@@ -47,7 +48,7 @@ struct RecordEditView: View {
                     }
                     // Fields from a newer template version: unknown meaning, so treated as secret.
                     ForEach(draft.unknownFieldIDs, id: \.self) { id in
-                        FieldEditor(label: id, kind: .password, text: templateBinding(id))
+                        FieldEditor(label: id, kind: Record.unknownFieldKind, text: templateBinding(id))
                     }
                 }
             }
@@ -84,6 +85,10 @@ struct RecordEditView: View {
         // Typing in the sheet counts as activity for auto-lock (on iOS the keyboard's touches
         // are not seen by the app's window).
         .onChange(of: draft) { model.noteActivity() }
+        .confirmationDialog("This item was changed on another device or by an import while you were editing.", isPresented: $confirmOverwrite, titleVisibility: .visible) {
+            Button("Save My Version", role: .destructive, action: commit)
+            Button("Discard My Changes") { dismiss() }
+        }
         .confirmationDialog("Discard changes?", isPresented: $confirmDiscard) {
             Button("Discard Changes", role: .destructive) { dismiss() }
         }
@@ -113,7 +118,15 @@ struct RecordEditView: View {
         // An unchanged record is not re-saved: that would bump `modifiedAt` and could win a
         // sync merge against a real edit made on another device.
         guard hasChanges || session.isNew else { return dismiss() }
-        model.saveRecord(draft.normalizedForSave(), isNew: session.isNew)
+        if model.changedSinceEditing(session) {
+            confirmOverwrite = true
+        } else {
+            commit()
+        }
+    }
+
+    private func commit() {
+        model.saveRecord(draft.normalizedForSave(), from: session)
         dismiss()
     }
 }
@@ -188,7 +201,7 @@ struct FieldEditor: View {
                         .accessibilityLabel("Generate password")
                     }
                 }
-                if kind == .cardNumber, text.filter(\.isNumber).count >= 12, !Formatting.luhnValid(text) {
+                if kind == .cardNumber, CardNumber.looksMistyped(text) {
                     Text("This card number doesn't pass the checksum. Double-check it.")
                         .font(.caption)
                         .foregroundStyle(.orange)

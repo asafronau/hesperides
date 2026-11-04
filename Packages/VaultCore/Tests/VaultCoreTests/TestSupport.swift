@@ -32,7 +32,6 @@ extension Data {
         self.init(stride(from: 0, to: chars.count, by: 2).map { UInt8(String(chars[$0...$0 + 1]), radix: 16)! })
     }
 
-    var hex: String { map { String(format: "%02x", $0) }.joined() }
 }
 
 /// Deterministic RNG for generator tests (SplitMix64). NOT for real use.

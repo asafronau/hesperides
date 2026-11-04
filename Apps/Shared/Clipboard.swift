@@ -10,9 +10,9 @@ import UIKit
 /// only if the clipboard still holds our value (DESIGN.md §6).
 final class Clipboard {
     private var clearTask: Task<Void, Never>?
-    #if os(macOS)
+    /// The pasteboard's change count right after our copy; if it differs, someone else has
+    /// copied since and their content is left alone.
     private var ourChangeCount: Int?
-    #endif
 
     func copy(_ value: String, clearAfter seconds: Int) {
         #if os(macOS)
@@ -26,10 +26,12 @@ final class Clipboard {
         pasteboard.writeObjects([item])
         ourChangeCount = pasteboard.changeCount
         #else
+        // Local-only (no Universal Clipboard) and expiring even if the app is killed.
         UIPasteboard.general.setItems(
             [[UTType.utf8PlainText.identifier: value]],
             options: [.localOnly: true, .expirationDate: Date().addingTimeInterval(TimeInterval(seconds))]
         )
+        ourChangeCount = UIPasteboard.general.changeCount
         #endif
 
         clearTask?.cancel()
@@ -42,14 +44,12 @@ final class Clipboard {
 
     func clearIfOurs() {
         clearTask?.cancel()
+        defer { ourChangeCount = nil }
+        guard let ours = ourChangeCount else { return }
         #if os(macOS)
-        let pasteboard = NSPasteboard.general
-        if let ours = ourChangeCount, pasteboard.changeCount == ours {
-            pasteboard.clearContents()
-        }
-        ourChangeCount = nil
+        if NSPasteboard.general.changeCount == ours { NSPasteboard.general.clearContents() }
         #else
-        // iOS clears expired items itself; nothing to do.
+        if UIPasteboard.general.changeCount == ours { UIPasteboard.general.items = [] }
         #endif
     }
 }

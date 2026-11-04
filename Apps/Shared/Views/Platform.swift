@@ -25,6 +25,16 @@ extension View {
         #endif
     }
 
+    /// Entry for pairing codes: uppercase letters, no autocorrection.
+    @ViewBuilder
+    func codeEntry() -> some View {
+        #if os(iOS)
+        autocorrectionDisabled().textInputAutocapitalization(.characters)
+        #else
+        autocorrectionDisabled()
+        #endif
+    }
+
     /// Software keyboard on iOS; no effect on macOS.
     @ViewBuilder
     func keyboard(_ type: EntryKeyboard) -> some View {

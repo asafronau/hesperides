@@ -79,6 +79,32 @@ import Testing
         }
     }
 
+    @Test func outOfRangeTimestampsAreRejected() throws {
+        let vault = try makeVault()
+        let r = #"{"id":"0F8E7B8C-6D43-4F1A-9E0B-1C2D3E4F5A6B","templateId":"note","templateVersion":1,"title":"x","createdAt":0,"modifiedAt":9223372036854775807}"#
+        let json = #"{"schemaVersion":1,"vaultId":"\#(vault.vaultID.uuidString)","createdAt":0,"records":[\#(r)]}"#
+        #expect(throws: VaultError.payloadCorrupted) {
+            try UnlockedVault.open(file: try sealRaw(json, vault: vault), password: "test password")
+        }
+    }
+
+    @Test func missingSettingsFallBackToDefaults() throws {
+        let settings = try JSONDecoder().decode(VaultSettings.self, from: Data(#"{"generator":{"length":20}}"#.utf8))
+        #expect(settings.autoLockSeconds == VaultSettings().autoLockSeconds)
+        #expect(settings.clipboardClearSeconds == VaultSettings().clipboardClearSeconds)
+        #expect(settings.generator.length == 20)
+        #expect(settings.generator.specialAllowlist == GeneratorOptions.defaultSpecialAllowlist)
+    }
+
+    @Test func readOnlyVaultRefusesChanges() throws {
+        var vault = try makeVault()
+        let json = #"{"schemaVersion":2,"vaultId":"\#(vault.vaultID.uuidString)","createdAt":0,"records":[]}"#
+        var readOnly = try UnlockedVault.open(file: try sealRaw(json, vault: vault), password: "test password")
+        #expect(throws: VaultError.readOnly) { try readOnly.update { $0.upsert(sampleLogin()) } }
+        vault.payload.upsert(sampleLogin())
+        #expect(throws: VaultError.readOnly) { try readOnly.merge(sibling: vault) }
+    }
+
     @Test func timestampsAreIntegerMilliseconds() throws {
         var payload = VaultPayload(vaultID: UUID(), now: Date(unixMilliseconds: 1_793_750_400_123))
         payload.upsert(sampleLogin(), now: Date(unixMilliseconds: 1_793_750_400_456))
@@ -111,7 +137,7 @@ import Testing
         #expect(p.trashedRecords.isEmpty && p.activeRecords.isEmpty)
     }
 
-    @Test func expiredTrashBecomesTombstone() {
+    @Test func expiredTrashBecomesTombstone() throws {
         var p = VaultPayload(vaultID: UUID())
         let r = sampleLogin()
         let t0 = Date(unixMilliseconds: 1_000_000_000_000)
@@ -121,7 +147,10 @@ import Testing
         #expect(!early)
         let expired = p.purgeExpiredTrash(now: t0.addingTimeInterval(30 * 86400))
         #expect(expired)
-        #expect(p.record(r.id)?.isTombstone == true)
+        let tomb = try #require(p.record(r.id))
+        #expect(tomb.isTombstone && tomb.isExpiryTombstone)
+        #expect(tomb.modifiedAt == t0)  // keeps the trash time, so later restores elsewhere win
+        #expect(tomb.deletedAt == t0.addingTimeInterval(VaultPayload.trashRetention))
     }
 
     @Test func normalizedForSave() {
@@ -133,6 +162,21 @@ import Testing
         #expect(r.fields[Templates.FieldID.number] == "4111111111111111")
         #expect(r.fields[Templates.FieldID.pin] == nil)  // empty template value dropped
         #expect(r.fields["futureField"] == "")           // unknown field kept untouched
+    }
+
+    @Test func searchCoversCustomFieldsButNotSecrets() {
+        var r = sampleLogin(title: "Bank")
+        r.customFields = [CustomField(label: "Branch", kind: .text, value: "Main Street"),
+                          CustomField(label: "Answer", kind: .password, value: "hidden-answer")]
+        #expect(r.matches("main street"))
+        #expect(r.matches("branch"))
+        #expect(!r.matches("hidden-answer"))
+    }
+
+    @Test func unknownFieldKindsAreTreatedAsSecret() {
+        #expect(FieldKind(rawValue: "hologram").isConcealed)
+        #expect(!FieldKind.text.isConcealed && !FieldKind.url.isConcealed)
+        #expect(FieldKind.password.isConcealed && FieldKind.pin.isConcealed && FieldKind.cardNumber.isConcealed)
     }
 
     @Test func searchSkipsConcealedValues() {

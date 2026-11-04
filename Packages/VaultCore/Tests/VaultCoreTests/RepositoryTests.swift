@@ -67,11 +67,10 @@ import Testing
 
         let previous = vault
         try vault.changePassword(current: "old", new: "new", kdf: fastKDF())
-        let deleted = repo.reencryptBackups(for: vault, previous: previous)
-        try repo.write(try vault.sealed(), backupCurrent: false, now: t0.addingTimeInterval(3))
+        try repo.commitPasswordChange(from: previous, to: vault)
 
-        #expect(deleted == 1)
         #expect(!FileManager.default.fileExists(atPath: damagedURL.path))
+        #expect(pendingFiles(repo).isEmpty)
         #expect(try Data(contentsOf: foreignURL) == foreign)
         let own = repo.listBackups().filter { $0.url.lastPathComponent != foreignURL.lastPathComponent }
         #expect(own.count == 2)
@@ -81,6 +80,71 @@ import Testing
             _ = try UnlockedVault.open(file: data, password: "new")
         }
         #expect(throws: VaultError.wrongPasswordOrCorrupted) { try UnlockedVault.open(file: try repo.readVault(), password: "old") }
+    }
+
+    func pendingFiles(_ repo: VaultRepository) -> [URL] {
+        ((try? FileManager.default.contentsOfDirectory(at: repo.backupsDirectory, includingPropertiesForKeys: nil)) ?? [])
+            .filter { $0.pathExtension == "pending" }
+    }
+
+    /// If the vault itself can't be written, nothing changes: backups keep the old password.
+    @Test func failedPasswordChangeLeavesEverythingAsItWas() throws {
+        let repo = VaultRepository(directory: tempDirectory())
+        defer {
+            try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: repo.directory.path)
+            try? FileManager.default.removeItem(at: repo.directory)
+        }
+        var vault = try makeVault(password: "old")
+        try repo.write(try vault.sealed())
+        vault.payload.upsert(sampleLogin())
+        try repo.write(try vault.sealed())  // creates one backup
+
+        let previous = vault
+        try vault.changePassword(current: "old", new: "new", kdf: fastKDF())
+        // Make the vault's directory read-only (the Backups subdirectory stays writable).
+        try FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: repo.directory.path)
+        #expect(throws: VaultError.self) { try repo.commitPasswordChange(from: previous, to: vault) }
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: repo.directory.path)
+
+        #expect(pendingFiles(repo).isEmpty)
+        _ = try UnlockedVault.open(file: try repo.readVault(), password: "old")
+        for backup in repo.listBackups() { _ = try UnlockedVault.open(file: try repo.readBackup(backup), password: "old") }
+    }
+
+    /// Simulates a crash after the vault was written but before staged backups were moved.
+    @Test func interruptedReencryptionIsFinishedOnUnlock() throws {
+        let repo = VaultRepository(directory: tempDirectory())
+        defer { try? FileManager.default.removeItem(at: repo.directory) }
+        var vault = try makeVault(password: "old")
+        try repo.write(try vault.sealed())
+        vault.payload.upsert(sampleLogin())
+        try repo.write(try vault.sealed())
+        let backup = try #require(repo.listBackups().first)
+
+        let previous = vault
+        try vault.changePassword(current: "old", new: "new", kdf: fastKDF())
+        let staged = backup.url.appendingPathExtension("pending")
+        try vault.reencrypt(file: try repo.readBackup(backup), previous: previous).write(to: staged)
+        let stray = repo.backupsDirectory.appending(path: "vault-5.hesp.bak.pending")
+        try previous.sealed().write(to: stray)  // staged by a change that never completed
+
+        repo.finishPendingReencryption(using: vault)
+        #expect(pendingFiles(repo).isEmpty)
+        _ = try UnlockedVault.open(file: try repo.readBackup(backup), password: "new")
+    }
+
+    @Test func replacedVaultsAreKeptOutOfPruning() throws {
+        let repo = VaultRepository(directory: tempDirectory())
+        defer { try? FileManager.default.removeItem(at: repo.directory) }
+        let original = try makeVault(password: "first")
+        try repo.write(try original.sealed())
+        let replacement = try makeVault(password: "second")
+        try repo.replaceVault(with: try replacement.sealed())
+        for _ in 0..<(VaultRepository.keepLatest + 5) { try repo.write(try replacement.sealed()) }
+
+        let kept = repo.listBackups().filter(\.isKept)
+        #expect(kept.count == 1)
+        _ = try UnlockedVault.open(file: try repo.readBackup(kept[0]), password: "first")
     }
 
     @Test func replaceRefusesNonVaults() throws {

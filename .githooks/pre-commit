@@ -4,10 +4,11 @@
 set -euo pipefail
 
 fail=0
-staged=$(git diff --cached --name-only --diff-filter=ACMR)
+# NUL-separated so unusual (e.g. non-ASCII) file names are not quoted or split.
+staged_files() { git diff --cached --name-only -z --diff-filter=ACMR; }
 
 # 1. Forbidden files, even if someone force-adds them past .gitignore.
-while IFS= read -r f; do
+while IFS= read -r -d '' f; do
   [ -z "$f" ] && continue
   case "$f" in
     Config/Local.xcconfig | *.hesp | *.hesp.bak | .env | .env.* | \
@@ -19,7 +20,7 @@ while IFS= read -r f; do
         *) echo "pre-commit: refusing to commit plaintext export: $f" >&2; fail=1 ;;
       esac ;;
   esac
-done <<< "$staged"
+done < <(staged_files)
 
 # 2. Apple Team ID / signing identity hard-coded anywhere except the example config.
 if git diff --cached -U0 -- . ':(exclude)Config/Local.xcconfig.example' ':(exclude).githooks/*' \
@@ -30,7 +31,7 @@ if git diff --cached -U0 -- . ':(exclude)Config/Local.xcconfig.example' ':(exclu
 fi
 
 # 3. Vault magic bytes (a vault file renamed to something innocent).
-while IFS= read -r f; do
+while IFS= read -r -d '' f; do
   [ -z "$f" ] && continue
   # Read only the first 4 bytes; `|| true` because with pipefail a large file makes
   # `git cat-file` fail on SIGPIPE once `head` stops reading.
@@ -38,7 +39,7 @@ while IFS= read -r f; do
   if [ "$magic" = "HSPD" ]; then
     echo "pre-commit: $f looks like a Hesperides vault file (magic HSPD)." >&2; fail=1
   fi
-done <<< "$staged"
+done < <(staged_files)
 
 # 4. Generic secret scanning.
 if command -v gitleaks >/dev/null 2>&1; then

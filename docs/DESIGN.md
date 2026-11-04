@@ -63,7 +63,12 @@ vault key ──AES-256-GCM(AAD = header bytes)──► encrypted payload (all 
   - The user enters the current password and the new one twice.
   - Argon2 runs off the main thread, then the change is applied to the live vault, so edits made meanwhile are kept.
   - It creates a new salt, a new key-encryption key (KEK) **and a new random vault key**. Someone who learned the old password and holds an old copy can therefore not read anything saved afterwards. Re-wrapping the old key would not achieve that.
-  - The local automatic backups are re-encrypted with the new key first, then the vault is saved without keeping the old file as a backup. If the app dies between the two steps, the vault still opens with the old password and the backups with the new one, so nothing is lost. A backup that cannot be decrypted (damaged) is deleted.
+  - `VaultRepository.commitPasswordChange` persists the change so that either everything ends up on the new key or nothing changes:
+    1. Every backup of the vault is re-encrypted into a staged `.pending` file next to it.
+    2. The vault is written, without keeping the old file as a backup.
+    3. The staged files replace the originals.
+  - If staging or the vault write fails, the staged files are removed and the error is shown: the vault and backups stay on the old password. If the app dies during step 3, the next unlock finishes it, because staged files that open with the current key are moved into place and others are removed.
+  - Backups that open with neither key are damaged and are deleted. The exception is replaced-vault backups (§6), which are left alone.
   - Paired devices hold the old key, so they can no longer sync. Sync first, then add them again (Sync → Add a Device). The UI says so.
   - Exported files elsewhere keep whatever password they were exported with. The UI says so.
 - **iOS file protection:** the vault file uses `NSFileProtectionComplete`, an extra layer from iOS itself.
@@ -120,12 +125,13 @@ The record's `title` plays the role of "name" for every template. Fields that do
 ## 6. App behavior
 
 **Unlock and lock**
-- First launch: create a vault (master password twice, with a strength meter and a warning that a lost password can't be recovered). Alternatively, import an encrypted export or an mSecure CSV.
+- First launch: create a vault (master password twice, with a strength meter and a warning that a lost password can't be recovered). Alternatively, set up from another device or open an encrypted export (mSecure CSV import is planned).
+- Unlocking re-reads the vault file after Argon2 and refuses if it changed meanwhile (e.g. a restore), so an old copy can't overwrite a newer file. Restore and replace are disabled while unlocking.
 - A wrong password shows a generic error. Argon2id's cost is the real throttle; the UI adds no fake delays.
 - Locking drops the decrypted payload and the vault key and returns to the lock screen. Triggers:
   - Inactivity, 5 minutes by default. Options: 1, 2, 5, 10, 15, 30 or 60 minutes.
   - Manual ⌘L / Lock button.
-  - On macOS: screen lock, sleep, or the app quitting.
+  - On macOS: screen lock, sleep, user switch, or the app quitting.
   - On iOS: the timer keeps running in the background. The time we were backgrounded is recorded, and returning after the timeout locks before any content is shown.
 - Inactivity means time since the last keyboard, mouse or touch event inside the app.
 - On iOS, when the app isn't active, a separate cover window (above any open sheet) hides content in the app switcher. Third-party keyboards are disabled. macOS has no app-switcher snapshots.
@@ -137,7 +143,7 @@ The record's `title` plays the role of "name" for every template. Fields that do
   - Sidebar: All, Favorites, one entry per template, Recently Deleted.
   - Searchable list.
   - Detail view.
-- iOS: `NavigationStack` with the same content.
+- iOS: the same `NavigationSplitView`, which collapses to a stack on iPhone and opens on the item list.
 - Search matches titles and non-secret fields.
 - Detail view: each field has copy and reveal buttons. Edit mode supports adding and removing custom fields and opening the generator for password fields.
 - Delete moves a record to Recently Deleted, which can be restored for 30 days. After that it becomes a tombstone that keeps only its ID and timestamps.
@@ -149,7 +155,8 @@ The record's `title` plays the role of "name" for every template. Fields that do
 
 **Automatic local backups**
 - On each save, the previous vault file is kept as a rolling encrypted backup in the app's Application Support folder. We keep the last 10 plus one per day for 7 days.
-- They are re-wrapped when the master password changes (see §4).
+- They are re-encrypted when the master password changes (see §4).
+- When the vault is *replaced* (restore, pairing, opening a file), the old file is kept as a "replaced vault" backup. These are kept out of the normal rotation (the newest 5 are kept) and are never deleted by a password change, so a re-paired device's unsynced data stays recoverable.
 - "Restore from backup" is available from the lock screen.
 
 ## 7. Password generator
@@ -169,7 +176,8 @@ The record's `title` plays the role of "name" for every template. Fields that do
 
 - **Encrypted export/import (MVP):**
   - Export writes a copy of the vault file, protected by the current master password, through the share sheet, AirDrop, or Files/Finder.
-  - Import either replaces the current vault or merges into it, using the same per-record merge that sync will use.
+  - Import while unlocked merges into the current vault, using the same per-record merge as sync. Replacing the vault with a file is possible from the setup screen.
+  - Saving an edit when the item was changed meanwhile (by sync or import) asks before overwriting.
 - **mSecure CSV import (MVP, not built yet; waiting for a fake-data sample export):**
   - Maps mSecure record types to our templates. Unknown types become a Note with custom fields, so nothing is lost.
   - The exact column mapping will be finalized from a **fake-data** mSecure export, which becomes a test fixture.
@@ -195,6 +203,7 @@ Implemented in `VaultCore/Sync` and `Apps/Shared/SyncCoordinator.swift`. Nothing
     - `kind`: Mac / iPhone / iPad
     - in sync mode, `nonce` (random every time) and `tag` = first 8 bytes of HMAC-SHA256(sync key, "hesperides:advert:v1:" + nonce). Peers with the same vault recognise each other, while to anyone else the advertisement looks random and different every session, so it can't be used to track a device.
   - Peer-to-peer Wi-Fi (AWDL) is off. Sync needs a network both devices are on.
+  - Outgoing connections use IPv4. With IPv6, Network.framework hides a rejected handshake behind retries to other addresses, so a wrong code would only surface as a timeout. Limitation: IPv6-only networks are not supported.
 - **Transport:**
   - TLS 1.2 only (pinned) with a pre-shared key, cipher suite `TLS_ECDHE_PSK_WITH_CHACHA20_POLY1305_SHA256`, which gives forward secrecy.
   - The listener accepts local-network connections only.
@@ -206,7 +215,10 @@ Implemented in `VaultCore/Sync` and `Apps/Shared/SyncCoordinator.swift`. Nothing
   2. Both screens show the device label ("Mac · 3F9A"), so the user picks the right device.
   3. The new device sends `pairRequest` and receives the encrypted vault file.
   4. The user types the master password on the new device. The master password never crosses the network.
-  5. Limits: the code works once, expires after 3 minutes, and pairing stops after 3 failed attempts. Only one attempt is handled at a time, so the limit can't be bypassed with parallel connections.
+  5. Limits: the code works once, expires after 3 minutes, and pairing stops after 3 failed attempts.
+     - Attempts are handled one at a time (at most 4 waiting; more are dropped), so the limit can't be bypassed with parallel connections, and idle connections can't block pairing for long.
+     - Only TLS rejections count as failed attempts; connections that are simply closed don't.
+     - Cancelling on the new device before the vault has arrived leaves its current vault untouched.
   - Why 60 bits: TLS-PSK is not a PAKE. A fake "pair" advertisement that a user connects to can test codes offline against the handshake. At 60 bits that is infeasible within the pairing window, and even a successful attacker only gets the vault file, which still needs the master password. A PAKE (CPace/SPAKE2) or QR-code pairing would be stronger; it is a possible future improvement.
   - On a device that already has a vault (e.g. after a password change elsewhere), "Replace with Vault from Another Device" on the lock screen does the same. The replaced vault is kept in its backups.
 - **Sync:**
@@ -214,10 +226,12 @@ Implemented in `VaultCore/Sync` and `Apps/Shared/SyncCoordinator.swift`. Nothing
   2. The responder opens it with its own copy of the vault key (`openSibling`), merges, saves, and replies with its merged file.
   3. The initiator merges that reply. Both now hold identical records.
 - **Merge rules:**
-  - Records are compared one by one by `id`, and the newer `modifiedAt` wins.
-  - A tombstone beats edits made at or before its `deletedAt`.
-  - Exception: a tombstone created by trash expiry (dated exactly `trashedAt + 30 days`) loses to a copy that was restored or edited after it was trashed. This covers a device that was offline for over 30 days while the item was restored elsewhere.
-  - Equal timestamps with different content are resolved deterministically, by comparing the records' JSON bytes, so all devices converge.
+  - Records are compared one by one by `id`. The rule is a total order, so the result doesn't depend on which devices sync in which order (tested with three devices in every order):
+    1. the newer `modifiedAt` wins;
+    2. on equal timestamps, a tombstone beats a live record;
+    3. otherwise, the greater canonical JSON encoding wins (VAULT_FORMAT.md §7).
+  - An explicit delete sets `modifiedAt` to the time of deletion.
+  - Trash expiry keeps the record's `modifiedAt` (the time it was trashed). A copy that was restored or edited later on another device therefore still wins. This covers a device that was offline for over 30 days while the item was restored elsewhere.
   - Not yet implemented: keeping both versions as a conflict copy when both sides edited the same record since the last sync.
 - **The header is never taken from a peer.** A peer can't change this device's master password or lock it out. After a password change, devices with the old key can't connect at all; they need to be added again.
 - **Settings stay local.** Only records are merged.

@@ -1,23 +1,17 @@
 import SwiftUI
-import UniformTypeIdentifiers
 import VaultCore
-
-extension UTType {
-    nonisolated static let hesperidesVault = UTType(exportedAs: "org.hesperides.vault", conformingTo: .data)
-}
 
 struct CreateVaultView: View {
     @Environment(AppModel.self) private var model
     @State private var password = ""
     @State private var confirmation = ""
     @State private var acknowledged = false
-    @State private var working = false
-    @State private var error: String?
+    @State private var action = AsyncAction()
     @State private var importing = false
     @State private var joining = false
 
     private var canCreate: Bool {
-        !password.isEmpty && password == confirmation && acknowledged && !working
+        NewPasswordFields.isComplete(password, confirmation) && acknowledged && !action.isRunning
     }
 
     var body: some View {
@@ -29,13 +23,7 @@ struct CreateVaultView: View {
                 .frame(maxWidth: 380)
 
             VStack(alignment: .leading, spacing: 10) {
-                SecureField("Master password", text: $password)
-                StrengthMeter(password: password)
-                SecureField("Repeat master password", text: $confirmation)
-                    .onSubmit(create)
-                if !confirmation.isEmpty && password != confirmation {
-                    Text("Passwords don't match.").font(.caption).foregroundStyle(.red)
-                }
+                NewPasswordFields(label: "Master password", password: $password, confirmation: $confirmation, onSubmit: create)
                 Toggle(isOn: $acknowledged) {
                     Text("I understand that if I forget the master password, my data **cannot be recovered**.")
                         .font(.callout)
@@ -45,52 +33,41 @@ struct CreateVaultView: View {
             .textFieldStyle(.roundedBorder)
             .frame(maxWidth: 340)
 
-            if let error {
+            if let error = action.error {
                 Text(error).foregroundStyle(.red).font(.callout)
             }
 
             VStack(spacing: 10) {
                 Button(action: create) {
-                    if working { ProgressView().controlSize(.small) } else { Text("Create Vault") }
+                    if action.isRunning { ProgressView().controlSize(.small) } else { Text("Create Vault") }
                 }
                 .buttonStyle(.glassProminent)
                 .controlSize(.large)
                 .keyboardShortcut(.defaultAction)
                 .disabled(!canCreate)
 
-                Button("Set Up from Another Device…") { joining = true }
-                    .linkButtonStyle()
-                Button("Open Existing Vault File…") { importing = true }
-                    .linkButtonStyle()
+                Group {
+                    Button("Set Up from Another Device…") { joining = true }
+                    Button("Open Existing Vault File…") { importing = true }
+                }
+                .linkButtonStyle()
+                .disabled(action.isRunning)
             }
         }
         .padding(40)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .sheet(isPresented: $joining) { JoinVaultView() }
         .fileImporter(isPresented: $importing, allowedContentTypes: [.hesperidesVault, .data]) { result in
-            do {
-                let url = try result.get()
-                let data = try readSecurityScoped(url)
-                try model.replaceVault(with: data)
-            } catch {
-                self.error = error.localizedDescription
-            }
+            action.run { try model.replaceVault(with: readSecurityScoped(result.get())) }
         }
     }
 
     private func create() {
         guard canCreate else { return }
-        working = true
-        error = nil
-        Task {
-            defer { working = false }
-            do {
-                try await model.createVault(password: password)
-                password = ""
-                confirmation = ""
-            } catch {
-                self.error = error.localizedDescription
-            }
+        action.run {
+            try await model.createVault(password: password)
+            password = ""
+            confirmation = ""
         }
     }
 }
@@ -98,8 +75,7 @@ struct CreateVaultView: View {
 struct UnlockView: View {
     @Environment(AppModel.self) private var model
     @State private var password = ""
-    @State private var working = false
-    @State private var error: String?
+    @State private var action = AsyncAction()
     @State private var showBackups = false
     @State private var joining = false
     @FocusState private var focused: Bool
@@ -112,18 +88,18 @@ struct UnlockView: View {
                     .textFieldStyle(.roundedBorder)
                     .focused($focused)
                     .onSubmit(unlock)
-                    .disabled(working)
+                    .disabled(action.isRunning)
                     .frame(maxWidth: 300)
-                if let error {
+                if let error = action.error {
                     Text(error).foregroundStyle(.red).font(.callout)
                 }
                 Button(action: unlock) {
-                    if working { ProgressView().controlSize(.small) } else { Text("Unlock") }
+                    if action.isRunning { ProgressView().controlSize(.small) } else { Text("Unlock") }
                 }
                 .buttonStyle(.glassProminent)
                 .controlSize(.large)
                 .keyboardShortcut(.defaultAction)
-                .disabled(password.isEmpty || working)
+                .disabled(password.isEmpty || action.isRunning)
             }
             VStack(spacing: 8) {
                 Button("Restore from Backup…") { showBackups = true }
@@ -131,6 +107,7 @@ struct UnlockView: View {
             }
             .linkButtonStyle()
             .font(.callout)
+            .disabled(action.isRunning)  // don't swap the file while it is being unlocked
         }
         .padding(40)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -140,67 +117,12 @@ struct UnlockView: View {
     }
 
     private func unlock() {
-        guard !password.isEmpty, !working else { return }
-        working = true
-        error = nil
-        Task {
-            defer { working = false }
-            do {
-                try await model.unlock(password: password)
-                password = ""
-            } catch {
-                self.error = error.localizedDescription
-                password = ""
-                focused = true
-            }
+        guard !password.isEmpty else { return }
+        let attempt = password
+        password = ""
+        action.run {
+            defer { focused = true }
+            try await model.unlock(password: attempt)
         }
     }
-}
-
-struct BackupsView: View {
-    @Environment(AppModel.self) private var model
-    @Environment(\.dismiss) private var dismiss
-    @State private var selection: VaultRepository.Backup?
-    @State private var confirming = false
-    @State private var backups: [VaultRepository.Backup] = []
-
-    var body: some View {
-        List(selection: $selection) {
-            Section {
-                ForEach(backups) { backup in
-                    Text(backup.date.formatted(date: .abbreviated, time: .standard))
-                        .tag(backup)
-                }
-            } footer: {
-                Text("Encrypted copies made automatically on every save. Restoring replaces the current vault, which is itself backed up first. Backups open with your current master password.")
-            }
-        }
-        #if os(iOS)
-        .environment(\.editMode, .constant(.active))
-        #endif
-        .overlay {
-            if backups.isEmpty { ContentUnavailableView("No Backups Yet", systemImage: "clock.arrow.circlepath") }
-        }
-        .sheetChrome("Restore from Backup", onCancel: { dismiss() },
-                     confirmTitle: "Restore", canConfirm: selection != nil) { confirming = true }
-        .macSheetSize(width: 420, minHeight: 380)
-        .onAppear { backups = model.repository.listBackups() }
-        .confirmationDialog("Replace the current vault with this backup?", isPresented: $confirming) {
-            Button("Restore", role: .destructive) {
-                guard let selection else { return }
-                do {
-                    try model.restore(selection)
-                    dismiss()
-                } catch {
-                    model.alertMessage = error.localizedDescription
-                }
-            }
-        }
-    }
-}
-
-func readSecurityScoped(_ url: URL) throws -> Data {
-    let accessing = url.startAccessingSecurityScopedResource()
-    defer { if accessing { url.stopAccessingSecurityScopedResource() } }
-    return try Data(contentsOf: url)
 }

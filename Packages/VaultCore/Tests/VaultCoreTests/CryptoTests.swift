@@ -35,7 +35,7 @@ import Testing
             }
         }
         #expect(status == ARGON2_OK.rawValue)
-        #expect(Data(out).hex == "0d640df58d78766c08c037a34a8b53c9d01ef0452d75b65eb52520e96b01e659")
+        #expect(Data(out).hexString == "0d640df58d78766c08c037a34a8b53c9d01ef0452d75b65eb52520e96b01e659")
     }
 
     @Test func passwordIsNFCNormalized() throws {
@@ -137,11 +137,34 @@ import Testing
         #expect(throws: VaultError.unsupportedFormatVersion(2)) { try UnlockedVault.open(file: file, password: "x") }
     }
 
-    @Test func weakKDFParametersAreRejected() throws {
+    @Test func weakKDFParametersAreRejectedOnOpen() throws {
+        // Built below the public API, which refuses to create such a vault in the first place.
         let weak = KDFParameters(memoryKiB: 8, iterations: 1, parallelism: 1, salt: Data(repeating: 1, count: 16))
-        let vault = try UnlockedVault.create(password: "x", kdf: weak)
-        let file = try vault.sealed()
+        let vaultID = UUID()
+        let key = SymmetricKey(size: .bits256)
+        let kek = try VaultFile.deriveKEK(password: "x", parameters: weak)
+        let header = VaultHeader(vaultID: vaultID, kdf: weak,
+                                 keyWrap: VaultFile.wrap(vaultKey: key, kek: kek, vaultID: vaultID, nonce: Data(repeating: 1, count: 12)))
+        let file = VaultFile.seal(payloadJSON: VaultPayload(vaultID: vaultID).encoded(), vaultKey: key,
+                                  headerBytes: VaultFile.headerBytes(for: header), nonce: Data(repeating: 2, count: 12))
         #expect(throws: VaultError.kdfParametersTooWeak) { try UnlockedVault.open(file: file, password: "x") }
+    }
+
+    @Test func creatingWithInvalidKDFParametersFails() {
+        let weak = KDFParameters(memoryKiB: 8, iterations: 1, parallelism: 1, salt: Data(repeating: 1, count: 16))
+        #expect(throws: VaultError.kdfParametersTooWeak) { try UnlockedVault.create(password: "x", kdf: weak) }
+    }
+
+    @Test func unsupportedKDFAlgorithmIsRejected() throws {
+        let json = #"{"alg":"scrypt","version":19,"memoryKiB":65536,"iterations":2,"parallelism":1,"salt":"AAAAAAAAAAAAAAAAAAAAAA=="}"#
+        let kdf = try JSONDecoder().decode(KDFParameters.self, from: Data(json.utf8))
+        #expect(throws: VaultError.unsupportedKDF) { try kdf.validate() }
+    }
+
+    @Test func verifyPassword() throws {
+        let vault = try makeVault(password: "right")
+        #expect(vault.verify(password: "right"))
+        #expect(!vault.verify(password: "wrong"))
     }
 
     @Test func nonZeroPaddingIsRejected() throws {
@@ -159,7 +182,7 @@ import Testing
 }
 
 @Suite struct MasterPasswordTests {
-    @Test func changePassword() throws {
+    @Test func changePasswordKeepsContentsAndReplacesPassword() throws {
         var vault = try makeVault(password: "old")
         vault.payload.upsert(sampleLogin())
         let oldSalt = vault.header.kdf.salt

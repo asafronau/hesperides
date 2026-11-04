@@ -29,7 +29,7 @@ import Testing
         #expect(!SyncAdvertisement.pairing(instance: "x", kind: "Mac").belongs(toVaultWith: vault.syncKey))
     }
 
-    @Test func pairingCodes() throws {
+    @Test func pairingCodesAreValidAndForgivingToType() throws {
         for _ in 0..<200 {
             let code = SyncCrypto.makePairingCode()
             #expect(code.count == SyncCrypto.pairingCodeLength + 2)  // two dashes
@@ -146,6 +146,43 @@ import Testing
         good.close()
         let opened = try UnlockedVault.open(file: received, password: "pw")
         #expect(opened.vaultID == existing.vaultID)
+    }
+
+    /// Opens a loopback listener whose handler runs `respond` on each connection.
+    func loopback(psk: SymmetricKey, _ respond: @escaping @Sendable (SyncConnection) async throws -> Void) async throws -> (SyncListener, UInt16) {
+        let listener = try SyncListener(psk: psk, advertisement: nil, loopbackOnly: true) { connection in
+            Task {
+                try? await connection.open()
+                try? await respond(connection)
+            }
+        }
+        return (listener, try await listener.start())
+    }
+
+    @Test func responderErrorReachesInitiator() async throws {
+        let vault = try makeVault()
+        let (listener, port) = try await loopback(psk: vault.syncKey) { connection in
+            try await SyncProtocol.respondToSync(on: connection, device: "B") { _, _ in throw VaultError.readOnly }
+        }
+        defer { listener.stop() }
+        let connection = SyncConnection(endpoint: endpoint(port), psk: vault.syncKey)
+        defer { connection.close() }
+        try await connection.open()
+        await #expect(throws: SyncError.remote(VaultError.readOnly.localizedDescription)) {
+            _ = try await SyncProtocol.initiateSync(on: connection, file: vault.sealed(), device: "A")
+        }
+    }
+
+    @Test func pairingRejectsAReplyThatIsNotAVault() async throws {
+        let key = try #require(SyncCrypto.pairingKey(code: SyncCrypto.makePairingCode()))
+        let (listener, port) = try await loopback(psk: key) { connection in
+            _ = try await SyncProtocol.answerPairing(on: connection, device: "Mac", file: Data("not a vault".utf8))
+        }
+        defer { listener.stop() }
+        let connection = SyncConnection(endpoint: endpoint(port), psk: key)
+        defer { connection.close() }
+        try await connection.open()
+        await #expect(throws: VaultError.notAVault) { _ = try await SyncProtocol.requestPairing(on: connection, device: "iPhone") }
     }
 
     /// A peer that accepts TCP but never speaks must not hang us.
