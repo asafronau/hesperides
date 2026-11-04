@@ -91,3 +91,19 @@ targets:
         PRODUCT_NAME: Hesperides
         PRODUCT_BUNDLE_IDENTIFIER: $(BUNDLE_ID_PREFIX).Hesperides
         TARGETED_DEVICE_FAMILY: "1,2"
+    scheme:
+      testTargets: [Hesperides-iOS-UITests]
+
+  # Drives the iOS app for manual sync testing (see DeviceDriverTests.swift). Not run by default.
+  Hesperides-iOS-UITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources: [Apps/iOSUITests]
+    dependencies:
+      - target: Hesperides-iOS
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: $(BUNDLE_ID_PREFIX).Hesperides.UITests
+        TEST_TARGET_NAME: Hesperides-iOS
+        GENERATE_INFOPLIST_FILE: "YES"
+        SWIFT_DEFAULT_ACTOR_ISOLATION: nonisolated

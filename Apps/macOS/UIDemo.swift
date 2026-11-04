@@ -42,6 +42,12 @@ enum UIDemo {
             Templates.FieldID.notes: "Two-factor enabled.",
         ], customFields: [CustomField(label: "Security question", kind: .text, value: "Fake answer")])
         for record in [card, password, note, login] { add(model, record) }
+        // A password change a moment later, so the detail view shows all three dates.
+        await pause(1.1)
+        var changed = login
+        changed.fields[Templates.FieldID.password] = "Fake-N3w!word"
+        model.saveRecord(changed, from: .init(record: login, isNew: false))
+        model.lastCreatedID = login.id
         await pause(); snap("03-login-detail")
         dumpTables("03-login-detail")
 
@@ -84,6 +90,10 @@ enum UIDemo {
         while true {
             await pause(1)
             model.noteActivity()  // keep the demo vault unlocked
+            // Offer a fresh code whenever the last one expired, so a person has time to type it.
+            if !paired, model.sync.pairingCode == nil, !model.sync.status.isWorking {
+                if case .succeeded = model.sync.status {} else { model.sync.startPairingOffer() }
+            }
             let status = "\(model.sync.status)"
             if !paired, case .succeeded = model.sync.status {
                 paired = true

@@ -188,3 +188,66 @@ import Testing
         #expect(r.matches(""))
     }
 }
+
+@Suite struct TimestampTests {
+    let t0 = Date(unixMilliseconds: 1_700_000_000_000)
+    let t1 = Date(unixMilliseconds: 1_700_000_100_000)
+    let t2 = Date(unixMilliseconds: 1_700_000_200_000)
+
+    @Test func passwordChangeIsStampedOnlyWhenAPasswordChanges() throws {
+        var payload = try makeVault().payload
+        var record = sampleLogin()
+        payload.upsert(record, now: t0)
+        #expect(payload.record(record.id)?.passwordChangedAt == nil)
+
+        record.title = "Renamed"
+        record.fields["notes"] = "other notes"
+        payload.upsert(record, now: t1)
+        #expect(payload.record(record.id)?.modifiedAt == t1)
+        #expect(payload.record(record.id)?.passwordChangedAt == nil)
+
+        record = try #require(payload.record(record.id))
+        record.fields["password"] = "fake-new-P4ss"
+        payload.upsert(record, now: t2)
+        #expect(payload.record(record.id)?.passwordChangedAt == t2)
+
+        record = try #require(payload.record(record.id))
+        record.favorite = true
+        payload.upsert(record, now: t2.addingTimeInterval(60))
+        #expect(payload.record(record.id)?.passwordChangedAt == t2)
+    }
+
+    @Test func customPasswordFieldsCount() throws {
+        var payload = try makeVault().payload
+        var record = Record(template: Templates.note, title: "Wi-Fi",
+                            customFields: [CustomField(label: "Key", kind: .password, value: "fake-1"),
+                                           CustomField(label: "SSID", kind: .text, value: "fake-net")])
+        payload.upsert(record, now: t0)
+        record.customFields[1].value = "fake-other-net"
+        payload.upsert(record, now: t1)
+        #expect(payload.record(record.id)?.passwordChangedAt == nil)
+        record.customFields[0].value = "fake-2"
+        payload.upsert(record, now: t2)
+        #expect(payload.record(record.id)?.passwordChangedAt == t2)
+    }
+
+    @Test func passwordChangedAtRoundTripsAndIsOmittedWhenUnset() throws {
+        var record = sampleLogin()
+        let plain = String(decoding: try VaultFile.jsonEncoder.encode(record), as: UTF8.self)
+        #expect(!plain.contains("passwordChangedAt"))
+        record.passwordChangedAt = t1
+        let decoded = try JSONDecoder().decode(Record.self, from: VaultFile.jsonEncoder.encode(record))
+        #expect(decoded.passwordChangedAt == t1)
+        #expect(decoded == record)
+    }
+
+    @Test func tombstonesDropPasswordChangedAt() throws {
+        var payload = try makeVault().payload
+        var record = sampleLogin()
+        payload.upsert(record, now: t0)
+        record.fields["password"] = "fake-new"
+        payload.upsert(record, now: t1)
+        payload.purge(record.id, now: t2)
+        #expect(payload.record(record.id)?.passwordChangedAt == nil)
+    }
+}

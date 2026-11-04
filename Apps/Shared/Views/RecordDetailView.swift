@@ -72,15 +72,36 @@ struct RecordDetailView: View {
     }
 
     private var footer: some View {
-        VStack(alignment: .leading, spacing: 2) {
-            Text("Created \(record.createdAt.formatted(date: .abbreviated, time: .shortened))")
-            Text("Modified \(record.modifiedAt.formatted(date: .abbreviated, time: .shortened))")
+        VStack(alignment: .leading, spacing: 8) {
+            VStack(spacing: 0) {
+                ForEach(Array(historyRows.enumerated()), id: \.offset) { index, row in
+                    if index > 0 { Divider().padding(.leading, 14) }
+                    HStack {
+                        Text(row.label)
+                        Spacer(minLength: 8)
+                        Text(row.date.formatted(date: .abbreviated, time: .shortened))
+                            .foregroundStyle(.secondary)
+                    }
+                    .font(.callout)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 10)
+                }
+            }
+            .background(.background.secondary, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+
             if let trashed = record.trashedAt, let removal = record.permanentDeletionDate {
                 Text("Deleted \(trashed.formatted(date: .abbreviated, time: .shortened)). Removed permanently on \(removal.formatted(date: .abbreviated, time: .omitted)).")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
             }
         }
-        .font(.caption)
-        .foregroundStyle(.secondary)
+    }
+
+    private var historyRows: [(label: String, date: Date)] {
+        var rows: [(label: String, date: Date)] = [("Added", record.createdAt)]
+        if record.modifiedAt != record.createdAt { rows.append(("Last modified", record.modifiedAt)) }
+        if let changed = record.passwordChangedAt { rows.append(("Password changed", changed)) }
+        return rows
     }
 }
 

@@ -72,8 +72,16 @@ import Testing
     @Test func fullSyncOverTLS() async throws {
         var a = try makeVault(password: "pw")
         let b = Box(try UnlockedVault.open(file: try a.sealed(), password: "pw"))
-        a.payload.upsert(sampleLogin(title: "Only on A"))
+        // Old timestamps, to show that sync carries them over rather than stamping new ones.
+        let created = Date(unixMilliseconds: 1_700_000_000_000)
+        let edited = Date(unixMilliseconds: 1_710_000_000_000)
+        var onA = sampleLogin(title: "Only on A")
+        onA.createdAt = created
+        a.payload.upsert(onA, now: created)
+        onA.fields["password"] = "fake-changed"
+        a.payload.upsert(onA, now: edited)
         b.with { $0.payload.upsert(sampleLogin(title: "Only on B")) }
+        let original = try #require(a.payload.record(onA.id))
 
         let responderError = Box<Error?>(nil)
         let listener = try SyncListener(psk: b.value.syncKey, advertisement: nil, loopbackOnly: true) { connection in
@@ -106,6 +114,11 @@ import Testing
         #expect(responderError.value == nil)
         #expect(Set(a.payload.activeRecords.map(\.title)) == ["Only on A", "Only on B"])
         #expect(Set(a.payload.records) == Set(b.value.payload.records))
+        let synced = try #require(b.value.payload.record(onA.id))
+        #expect(synced == original)
+        #expect(synced.createdAt == created)
+        #expect(synced.modifiedAt == edited)
+        #expect(synced.passwordChangedAt == edited)
     }
 
     @Test func differentVaultCannotConnect() async throws {

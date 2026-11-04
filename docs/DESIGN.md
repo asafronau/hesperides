@@ -88,6 +88,7 @@ struct Record {
   var fields: [String: String]  // keyed by template field ID; unknown keys are preserved
   var customFields: [CustomField]
   var createdAt, modifiedAt: Date
+  var passwordChangedAt: Date?  // last change to a password field after creation; shown in the detail view
   var trashedAt: Date?          // in Recently Deleted, still restorable
   var deletedAt: Date?          // tombstone: contents wiped, kept for sync
 }

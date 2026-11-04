@@ -112,6 +112,11 @@ ciphertext, tag = AES-256-GCM-Encrypt(key = vaultKey, nonce = random 12 bytes, p
   - in Recently Deleted: `trashedAt` is set
   - tombstone: `deletedAt` is set, `fields` is `{}`, `customFields` is `[]`, and `title` is `""`. `trashedAt` is kept if it was set.
   - expiry tombstone: one whose `deletedAt` equals `trashedAt` + 30 days (2 592 000 000 ms). It comes from Recently Deleted expiring rather than from an explicit delete. It keeps the `modifiedAt` the record had when it was trashed.
+- **Record timestamps:**
+  - `createdAt`: when the record was added
+  - `modifiedAt`: the last change of any kind (also the merge clock, §7)
+  - `passwordChangedAt` (optional, omitted when unset): the last time a value of a `password`-kind field (template or custom) changed after creation. Tombstones drop it.
+  - Sync copies records whole, so all timestamps are kept as they are; a merge never stamps new ones.
 - **Record IDs** MUST be unique within `records`. Readers MUST reject a payload with duplicates.
 - **Forward compatibility:**
   - Readers MUST keep JSON members and field IDs they don't recognize, and write them back unchanged.

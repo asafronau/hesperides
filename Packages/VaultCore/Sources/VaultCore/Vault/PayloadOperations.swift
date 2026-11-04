@@ -10,11 +10,13 @@ extension VaultPayload {
 
     public func record(_ id: UUID) -> Record? { records.first { $0.id == id } }
 
-    /// Inserts or replaces a record, stamping `modifiedAt`.
+    /// Inserts or replaces a record, stamping `modifiedAt`, and `passwordChangedAt` if a
+    /// password field of an existing record changed.
     public mutating func upsert(_ record: Record, now: Date = .nowMilliseconds()) {
         var record = record
         record.modifiedAt = now
         if let i = records.firstIndex(where: { $0.id == record.id }) {
+            if records[i].passwordValues != record.passwordValues { record.passwordChangedAt = now }
             records[i] = record
         } else {
             records.append(record)
