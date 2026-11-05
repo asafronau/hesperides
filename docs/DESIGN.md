@@ -20,7 +20,7 @@ Status: draft v1. This document is the source of truth for decisions. Change it 
 | Layer | Choice |
 |---|---|
 | Apps | SwiftUI, one codebase for macOS and iOS (iOS 26+ / macOS 26+). Xcode project generated from `project.yml` by XcodeGen, so the generated `.xcodeproj` is gitignored and can't leak a Team ID |
-| Core | Local Swift package `VaultCore`: crypto, file format, model, templates, generator, storage, sync (mSecure import to come). No UI. Fully unit-tested |
+| Core | Local Swift package with two libraries. `VaultCore`: crypto, file format, model, templates, generator, storage, sync. `AppCore`: the apps' shared state and logic (`AppModel`, sync coordinator, clipboard), with the platform behind injected dependencies. No UI. Fully unit-tested |
 | Crypto | CryptoKit for AES-256-GCM, HKDF and SHA-256. Argon2id from the vendored reference implementation (`phc-winner-argon2`, CC0) as a C target inside the package. That is the only third-party code |
 | Android (later) | Kotlin. Compatibility comes from implementing [VAULT_FORMAT.md](VAULT_FORMAT.md) and passing its test vectors. No code is shared |
 
@@ -187,10 +187,7 @@ The record's `title` plays the role of "name" for every template. Fields that do
   - Export writes a copy of the vault file, protected by the current master password, through the share sheet, AirDrop, or Files/Finder.
   - Import while unlocked merges into the current vault, using the same per-record merge as sync. Replacing the vault with a file is possible from the setup screen.
   - Saving an edit when the item was changed meanwhile (by sync or import) asks before overwriting.
-- **mSecure CSV import (MVP, not built yet; waiting for a fake-data sample export):**
-  - Maps mSecure record types to our templates. Unknown types become a Note with custom fields, so nothing is lost.
-  - The exact column mapping will be finalized from a **fake-data** mSecure export, which becomes a test fixture.
-  - The UI warns that the CSV is plaintext and offers to move it to the Trash after a successful import.
+- **Importing from other password managers (dropped):** items are entered by hand. A CSV import would mean handling a plaintext export of every secret, for a one-time move.
 - **Plaintext CSV export (later phase):** so you can always leave. Comes with heavy warnings.
 
 ## 9. Moving to a new device
@@ -264,7 +261,7 @@ Every start (sync, pairing offer, looking for offers) begins a *session*; stoppi
    - VaultCore (format, crypto, model, templates, generator) with tests and test vectors.
    - The macOS app: create/unlock, CRUD, search, favorites, Recently Deleted, auto-lock, clipboard, changing the master password, automatic backups, encrypted export/import. All done.
    - The iOS app on the same core. Done.
-   - mSecure CSV import. Not built yet.
+   - mSecure CSV import. Dropped: items are entered by hand.
 2. Wi-Fi sync (done). Still to do: verify the new-iPhone transfer on real hardware; conflict copies; PAKE or QR pairing.
 3. Custom templates, password history per field, weak/reused password audit, plaintext CSV export, maybe TOTP.
 4. Android.
