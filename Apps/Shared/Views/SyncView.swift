@@ -1,3 +1,4 @@
+import AppCore
 import SwiftUI
 import VaultCore
 
@@ -49,7 +50,7 @@ struct SyncView: View {
                     if let code = sync.pairingCode {
                         VStack(spacing: 8) {
                             Text(code)
-                                .font(.system(size: 30, weight: .semibold, design: .monospaced))
+                                .font(.system(.largeTitle, design: .monospaced).weight(.semibold))
                                 .minimumScaleFactor(0.5)
                                 .lineLimit(1)
                                 .accessibilityLabel("Pairing code")
@@ -92,6 +93,16 @@ struct JoinVaultView: View {
     @State private var code = ""
     @State private var joinTask: Task<Void, Never>?
 
+    @State private var confirmReplace = false
+
+    private func receive() {
+        guard let selected, joinTask == nil else { return }
+        joinTask = Task {
+            if await model.sync.join(selected, code: code) { dismiss() }
+            joinTask = nil
+        }
+    }
+
     var body: some View {
         let sync = model.sync
         Form {
@@ -130,12 +141,15 @@ struct JoinVaultView: View {
         .sheetChrome("Set Up from Another Device", onCancel: { joinTask?.cancel(); dismiss() },
                      confirmTitle: "Receive",
                      canConfirm: selected != nil && SyncCrypto.normalizePairingCode(code) != nil,
-                     working: sync.status.isWorking) {
-            guard let selected, joinTask == nil else { return }
-            joinTask = Task {
-                if await sync.join(selected, code: code) { dismiss() }
-                joinTask = nil
-            }
+                     working: sync.status.isWorking, cancelStopsWork: true) {
+            // Replacing an existing vault needs a confirmation: anyone holding the device could
+            // otherwise swap it without the master password.
+            if model.phase == .needsSetup { receive() } else { confirmReplace = true }
+        }
+        .confirmationDialog("Replace the vault on this device?", isPresented: $confirmReplace, titleVisibility: .visible) {
+            Button("Replace Vault", role: .destructive, action: receive)
+        } message: {
+            Text("The vault on this device is replaced by the one from the other device. The current vault is kept as a backup.")
         }
         .macSheetSize(width: 480, minHeight: 380)
         .onAppear { sync.startLookingForPairingOffers() }

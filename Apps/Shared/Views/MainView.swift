@@ -1,30 +1,6 @@
+import AppCore
 import SwiftUI
 import VaultCore
-
-enum SidebarItem: Hashable {
-    case all
-    case favorites
-    case template(String)
-    case trash
-
-    var title: String {
-        switch self {
-        case .all: "All Items"
-        case .favorites: "Favorites"
-        case .template(let id): Templates.template(for: id).pluralName
-        case .trash: "Recently Deleted"
-        }
-    }
-
-    func includes(_ record: Record) -> Bool {
-        switch self {
-        case .all: record.isActive
-        case .favorites: record.isActive && record.favorite
-        case .template(let id): record.isActive && record.templateID == id
-        case .trash: record.isTrashed
-        }
-    }
-}
 
 struct MainView: View {
     @Environment(AppModel.self) private var model
@@ -205,11 +181,7 @@ struct RecordListView: View {
     @Binding var selection: UUID?
     @State private var confirmEmptyTrash = false
 
-    private var records: [Record] {
-        (model.payload?.records ?? [])
-            .filter { filter.includes($0) && $0.matches(search) }
-            .sorted { $0.title.localizedStandardCompare($1.title) == .orderedAscending }
-    }
+    private var records: [Record] { model.payload?.records(in: filter, matching: search) ?? [] }
 
     var body: some View {
         let records = records

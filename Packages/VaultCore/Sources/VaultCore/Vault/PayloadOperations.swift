@@ -10,17 +10,27 @@ extension VaultPayload {
 
     public func record(_ id: UUID) -> Record? { records.first { $0.id == id } }
 
+    /// The `modifiedAt` for a local change to a record last modified at `previous`: now, but
+    /// always later than `previous`. A version stamped in the future (by a device whose clock
+    /// was ahead) would otherwise beat every later edit made here (VAULT_FORMAT.md §7).
+    static func stamp(after previous: Date?, now: Date) -> Date {
+        guard let previous, previous >= now else { return now }
+        let next = min(previous.unixMilliseconds + 1, Date.maximumTimestamp)
+        return Date(unixMilliseconds: next)
+    }
+
     /// Inserts or replaces a record, stamping `modifiedAt`, and `passwordChangedAt` if a
     /// password field of an existing record changed. A new record is also stamped
     /// `createdAt`: it is created when first saved, not when its editor opened.
     public mutating func upsert(_ record: Record, now: Date = .nowMilliseconds()) {
         var record = record
-        record.modifiedAt = now
         if let i = records.firstIndex(where: { $0.id == record.id }) {
-            if records[i].passwordValues != record.passwordValues { record.passwordChangedAt = now }
+            record.modifiedAt = Self.stamp(after: records[i].modifiedAt, now: now)
+            if records[i].passwordValues != record.passwordValues { record.passwordChangedAt = record.modifiedAt }
             records[i] = record
         } else {
             record.createdAt = now
+            record.modifiedAt = now
             records.append(record)
         }
     }
@@ -28,19 +38,19 @@ extension VaultPayload {
     public mutating func trash(_ id: UUID, now: Date = .nowMilliseconds()) {
         guard let i = records.firstIndex(where: { $0.id == id }), records[i].isActive else { return }
         records[i].trashedAt = now
-        records[i].modifiedAt = now
+        records[i].modifiedAt = Self.stamp(after: records[i].modifiedAt, now: now)
     }
 
     public mutating func restore(_ id: UUID, now: Date = .nowMilliseconds()) {
         guard let i = records.firstIndex(where: { $0.id == id }), records[i].isTrashed else { return }
         records[i].trashedAt = nil
-        records[i].modifiedAt = now
+        records[i].modifiedAt = Self.stamp(after: records[i].modifiedAt, now: now)
     }
 
     /// Permanently deletes: the record becomes a tombstone (kept for sync).
     public mutating func purge(_ id: UUID, now: Date = .nowMilliseconds()) {
         guard let i = records.firstIndex(where: { $0.id == id }), !records[i].isTombstone else { return }
-        records[i].makeTombstone(at: now)
+        records[i].makeTombstone(at: Self.stamp(after: records[i].modifiedAt, now: now))
     }
 
     /// Converts records trashed longer than `trashRetention` into tombstones. An expiry
@@ -64,7 +74,7 @@ extension VaultPayload {
 
     static func expiryDate(trashedAt: Date) -> Date {
         let (ms, overflow) = trashedAt.unixMilliseconds.addingReportingOverflow(Int64(trashRetention * 1000))
-        return Date(unixMilliseconds: overflow ? Date.maximumTimestamp : ms)
+        return Date(unixMilliseconds: overflow ? Date.maximumTimestamp : min(ms, Date.maximumTimestamp))
     }
 
     /// Merges records from another payload, record by record (DESIGN.md §10). Settings stay

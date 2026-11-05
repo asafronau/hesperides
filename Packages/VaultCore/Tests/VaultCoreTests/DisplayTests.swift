@@ -44,3 +44,28 @@ import Testing
         #expect(p.record(r.id)?.permanentDeletionDate == t0.addingTimeInterval(VaultPayload.trashRetention))
     }
 }
+
+@Suite struct TemplateTests {
+    @Test func everyTemplateIsNamedAndFindable() {
+        for template in Templates.all {
+            #expect(!template.name.isEmpty && !template.pluralName.isEmpty && !template.icon.isEmpty)
+            #expect(Templates.template(for: template.id) == template)
+            #expect(!template.fields.isEmpty)
+        }
+        // Unknown templates (from a newer version) still get a usable stand-in.
+        let unknown = Templates.template(for: "future-template")
+        #expect(unknown.id == "future-template")
+        #expect(!unknown.name.isEmpty)
+    }
+
+    @Test func fieldKinds() {
+        for kind in FieldKind.customFieldKinds + [.cardNumber, .monthYear] {
+            #expect(!kind.displayName.isEmpty)
+        }
+        #expect(FieldKind.password.isConcealed && FieldKind.pin.isConcealed && FieldKind.cardNumber.isConcealed)
+        #expect(!FieldKind.text.isConcealed && !FieldKind.url.isConcealed && !FieldKind.multiline.isConcealed)
+        // Unknown kinds are treated as secret: never shown or searched by accident.
+        let unknown = FieldKind(rawValue: "future-kind")
+        #expect(unknown.isConcealed && !unknown.isSearchable)
+    }
+}

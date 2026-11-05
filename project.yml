@@ -8,11 +8,8 @@ x-sharedInfo: &sharedInfo
       UTTypeConformsTo: [public.data]
       UTTypeTagSpecification:
         public.filename-extension: [hesp]
-  CFBundleDocumentTypes:
-    - CFBundleTypeName: Hesperides Vault
-      CFBundleTypeRole: Viewer
-      LSHandlerRank: Owner
-      LSItemContentTypes: [org.hesperides.vault]
+  # No CFBundleDocumentTypes: vault files are opened from inside the app (Open Existing
+  # Vault File, Import), never handed over by the system (e.g. into an iOS Inbox folder).
 
 name: Hesperides
 options:
@@ -35,6 +32,10 @@ settings:
     CURRENT_PROJECT_VERSION: "1"
     ENABLE_USER_SCRIPT_SANDBOXING: "YES"
     DEAD_CODE_STRIPPING: "YES"
+  configs:
+    # Release builds can't be attached to by a debugger or another process (no get-task-allow).
+    Release:
+      CODE_SIGN_INJECT_BASE_ENTITLEMENTS: "NO"
 packages:
   VaultCore:
     path: Packages/VaultCore
@@ -47,6 +48,9 @@ targets:
       - Apps/macOS
     dependencies:
       - package: VaultCore
+        product: VaultCore
+      - package: VaultCore
+        product: AppCore
     info:
       path: Apps/macOS/Info.plist
       properties:
@@ -74,6 +78,9 @@ targets:
       - Apps/iOS
     dependencies:
       - package: VaultCore
+        product: VaultCore
+      - package: VaultCore
+        product: AppCore
     info:
       path: Apps/iOS/Info.plist
       properties:
@@ -83,7 +90,6 @@ targets:
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         UILaunchScreen: {}
-        LSSupportsOpeningDocumentsInPlace: false
         UIApplicationSceneManifest:
           UIApplicationSupportsMultipleScenes: false
         UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait, UIInterfaceOrientationLandscapeLeft, UIInterfaceOrientationLandscapeRight]
@@ -96,11 +102,14 @@ targets:
     scheme:
       testTargets: [Hesperides-iOS-UITests]
 
-  # Drives the iOS app for manual sync testing (see DeviceDriverTests.swift). Not run by default.
+  # UI tests of the iOS app on a throwaway vault (AppFlowTests), plus DeviceDriverTests, a
+  # manual sync driver for a real device that is skipped unless configured.
   Hesperides-iOS-UITests:
     type: bundle.ui-testing
     platform: iOS
-    sources: [Apps/iOSUITests]
+    sources:
+      - Apps/iOSUITests
+      - Apps/Shared/AccessibilityID.swift
     dependencies:
       - target: Hesperides-iOS
     settings:

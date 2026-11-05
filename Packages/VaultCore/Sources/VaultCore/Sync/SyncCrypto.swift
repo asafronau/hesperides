@@ -65,7 +65,8 @@ public struct SyncAdvertisement: Equatable, Sendable {
     public enum Mode: String, Sendable { case sync, pair }
 
     public let mode: Mode
-    /// Random per app launch; lets a device ignore its own advertisement.
+    /// Random per sync or pairing session (so a device can't be followed across sessions);
+    /// lets a device ignore its own advertisement.
     public let instance: String
     /// Generic device kind ("Mac", "iPhone"), shown before connecting. The real device name
     /// is only exchanged inside the encrypted connection.
@@ -90,7 +91,12 @@ public struct SyncAdvertisement: Equatable, Sendable {
     /// True if this advertisement comes from a device holding the vault with `syncKey`.
     public func belongs(toVaultWith syncKey: SymmetricKey) -> Bool {
         guard mode == .sync, let nonce, let tag else { return false }
-        return Self.tag(syncKey: syncKey, nonce: nonce) == tag
+        return Self.constantTimeEqual(Data(Self.tag(syncKey: syncKey, nonce: nonce).utf8), Data(tag.utf8))
+    }
+
+    private static func constantTimeEqual(_ a: Data, _ b: Data) -> Bool {
+        guard a.count == b.count else { return false }
+        return zip(a, b).reduce(0) { $0 | ($1.0 ^ $1.1) } == 0
     }
 
     private static func tag(syncKey: SymmetricKey, nonce: String) -> String {
@@ -119,9 +125,36 @@ public struct SyncAdvertisement: Equatable, Sendable {
         return txt
     }
 
+    /// Parses a TXT record from the network. Anyone can publish one, so every value is
+    /// checked: lowercase hex of the expected length, and a short plain device kind.
     public init?(txt: [String: String]) {
-        guard let mode = txt["mode"].flatMap(Mode.init(rawValue:)), let instance = txt["id"], !instance.isEmpty else { return nil }
-        self.init(mode: mode, instance: instance, kind: txt["kind"] ?? "Device", nonce: txt["nonce"], tag: txt["tag"])
+        guard let mode = txt["mode"].flatMap(Mode.init(rawValue:)),
+              let instance = txt["id"], Self.isHex(instance, length: Self.instanceLength)
+        else { return nil }
+        let kind = txt["kind"].flatMap { Self.knownKinds.contains($0) ? $0 : nil } ?? "Device"
+        var nonce: String?
+        var tag: String?
+        if mode == .sync {
+            guard let n = txt["nonce"], Self.isHex(n, length: Self.nonceLength * 2),
+                  let t = txt["tag"], Self.isHex(t, length: Self.tagLength * 2)
+            else { return nil }
+            (nonce, tag) = (n, t)
+        }
+        self.init(mode: mode, instance: instance, kind: kind, nonce: nonce, tag: tag)
+    }
+
+    /// Length of `instance`: 12 lowercase hex characters.
+    public static let instanceLength = 12
+    /// Device kinds shown as they are; anything else is shown as "Device".
+    static let knownKinds: Set<String> = ["Mac", "iPhone", "iPad"]
+
+    /// A new random instance ID.
+    public static func makeInstanceID(random: some RandomSource = SystemRandomSource()) -> String {
+        random.bytes(count: instanceLength / 2).hexString
+    }
+
+    private static func isHex(_ value: String, length: Int) -> Bool {
+        value.utf8.count == length && value.utf8.allSatisfy { (0x30...0x39).contains($0) || (0x61...0x66).contains($0) }
     }
 
     init(mode: Mode, instance: String, kind: String, nonce: String?, tag: String?) {

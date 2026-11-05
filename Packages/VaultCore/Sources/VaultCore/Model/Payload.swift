@@ -48,13 +48,21 @@ public struct VaultSettings: Equatable, Sendable, Codable {
 
     public init() {}
 
+    static func clamp(_ value: Int, to choices: [Int]) -> Int {
+        min(max(value, choices.min() ?? value), choices.max() ?? value)
+    }
+
     enum CodingKeys: String, CodingKey, CaseIterable { case autoLockSeconds, clipboardClearSeconds, generator }
 
     public init(from decoder: any Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         let defaults = Self()
-        autoLockSeconds = try c.decodeIfPresent(Int.self, forKey: .autoLockSeconds) ?? defaults.autoLockSeconds
-        clipboardClearSeconds = try c.decodeIfPresent(Int.self, forKey: .clipboardClearSeconds) ?? defaults.clipboardClearSeconds
+        // Clamped to the offered range, so an odd value can't lock the vault on every check
+        // or keep it open forever.
+        autoLockSeconds = Self.clamp(try c.decodeIfPresent(Int.self, forKey: .autoLockSeconds) ?? defaults.autoLockSeconds,
+                                     to: Self.autoLockChoices)
+        clipboardClearSeconds = Self.clamp(try c.decodeIfPresent(Int.self, forKey: .clipboardClearSeconds) ?? defaults.clipboardClearSeconds,
+                                           to: Self.clipboardClearChoices)
         generator = try c.decodeIfPresent(GeneratorOptions.self, forKey: .generator) ?? defaults.generator
         extras = try Extras.decode(from: decoder, known: CodingKeys.self)
     }
@@ -99,6 +107,9 @@ public struct VaultPayload: Equatable, Sendable, Codable {
     public init(from decoder: any Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         schemaVersion = try c.decode(Int.self, forKey: .schemaVersion)
+        guard schemaVersion >= 1 else {
+            throw DecodingError.dataCorruptedError(forKey: .schemaVersion, in: c, debugDescription: "schemaVersion must be at least 1")
+        }
         vaultID = try c.decode(UUID.self, forKey: .vaultID)
         createdAt = try c.decodeDate(.createdAt)
         settings = try c.decodeIfPresent(VaultSettings.self, forKey: .settings) ?? VaultSettings()
@@ -129,8 +140,11 @@ public struct VaultPayload: Equatable, Sendable, Codable {
         } catch {
             throw .payloadCorrupted
         }
-        // Record IDs must be unique; merging and editing rely on it.
-        guard Set(payload.records.map(\.id)).count == payload.records.count else { throw .payloadCorrupted }
+        // Record IDs, and custom-field IDs within a record, must be unique: merging, editing
+        // and the UI (list identity) rely on it.
+        guard Set(payload.records.map(\.id)).count == payload.records.count,
+              payload.records.allSatisfy({ Set($0.customFields.map(\.id)).count == $0.customFields.count })
+        else { throw .payloadCorrupted }
         return payload
     }
 }

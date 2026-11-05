@@ -1,3 +1,4 @@
+import AppCore
 import SwiftUI
 import UniformTypeIdentifiers
 import VaultCore
@@ -6,9 +7,14 @@ extension UTType {
     nonisolated static let hesperidesVault = UTType(exportedAs: "org.hesperides.vault", conformingTo: .data)
 }
 
+/// Reads a file the user picked. Files larger than any vault can be are refused before
+/// they are read, so a huge file can't exhaust memory.
 func readSecurityScoped(_ url: URL) throws -> Data {
     let accessing = url.startAccessingSecurityScopedResource()
     defer { if accessing { url.stopAccessingSecurityScopedResource() } }
+    if let size = try url.resourceValues(forKeys: [.fileSizeKey]).fileSize, size > VaultRepository.maximumFileSize {
+        throw VaultError.notAVault
+    }
     return try Data(contentsOf: url)
 }
 

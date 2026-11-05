@@ -5,7 +5,8 @@ public enum CardNumber {
     /// Below this many digits the checksum hint is not shown.
     public static let minimumCheckedLength = 12
 
-    public static func digits(_ value: String) -> String { value.filter(\.isNumber) }
+    /// The ASCII digits in `value` ("²" or "①" are not card digits).
+    public static func digits(_ value: String) -> String { value.filter { $0.isASCII && $0.isNumber } }
 
     /// "4111 1111 1111 1111"
     public static func grouped(_ value: String) -> String {
@@ -80,6 +81,15 @@ extension Record {
             rows.append(DisplayField(id: field.id.uuidString, label: field.label.isEmpty ? "Field" : field.label,
                                      value: field.value, kind: field.kind))
         }
+        return rows
+    }
+
+    /// The dates shown with a record: when it was added, last modified (if later) and its
+    /// password last changed (if ever).
+    public var history: [(label: String, date: Date)] {
+        var rows: [(label: String, date: Date)] = [("Added", createdAt)]
+        if modifiedAt != createdAt { rows.append(("Last modified", modifiedAt)) }
+        if let passwordChangedAt { rows.append(("Password changed", passwordChangedAt)) }
         return rows
     }
 

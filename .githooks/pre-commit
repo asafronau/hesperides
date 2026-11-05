@@ -30,6 +30,18 @@ if git diff --cached -U0 -- . ':(exclude)Config/Local.xcconfig.example' ':(exclu
   fail=1
 fi
 
+# 2b. The personal values from Config/Local.xcconfig (Team ID, bundle ID prefix), wherever
+#     they appear: in code, docs or any other file.
+if [ -f Config/Local.xcconfig ]; then
+  while IFS= read -r value; do
+    [ -z "$value" ] && continue
+    if git diff --cached -U0 | grep -E '^\+' | grep -Fq -- "$value"; then
+      echo "pre-commit: a value from Config/Local.xcconfig (${#value} characters) is staged." >&2; fail=1
+    fi
+  done < <(sed -nE 's/^[[:space:]]*(DEVELOPMENT_TEAM|BUNDLE_ID_PREFIX)[[:space:]]*=[[:space:]]*([^[:space:]/]+).*/\2/p' Config/Local.xcconfig \
+           | grep -vx -e 'com.example' -e 'XXXXXXXXXX' || true)
+fi
+
 # 3. Vault magic bytes (a vault file renamed to something innocent).
 while IFS= read -r -d '' f; do
   [ -z "$f" ] && continue

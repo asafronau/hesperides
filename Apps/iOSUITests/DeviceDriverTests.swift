@@ -1,8 +1,9 @@
 import XCTest
 
 /// Drives the iOS app end to end (on a device or simulator) for manual sync testing against
-/// the Mac's `-uiDemoSyncHost` mode. Uses fake data only. Parameters come from the
+/// the Mac's `-uiDemoSyncHost` mode, on a throwaway vault with fake data. Parameters come from the
 /// environment; with xcodebuild, prefix them with `TEST_RUNNER_`:
+///   HESPERIDES_UITEST_DEVICE     set to anything to run these tests
 ///   HESPERIDES_UITEST_PASSWORD   master password of the test vault (default "demo password")
 ///   HESPERIDES_UITEST_CODE       pairing code shown on the Mac (testJoin)
 ///   HESPERIDES_UITEST_PEER       prefix of the peer's name (default "Mac")
@@ -17,15 +18,20 @@ final class DeviceDriverTests: XCTestCase {
     private var password: String { env["HESPERIDES_UITEST_PASSWORD"] ?? "demo password" }
     private var peerPrefix: String { env["HESPERIDES_UITEST_PEER"] ?? "Mac" }
 
-    @MainActor private func start() {
+    /// Manual tool: runs only when `HESPERIDES_UITEST_DEVICE` is set. The app runs on a
+    /// throwaway vault (`-uiTesting`, vault "device-driver"), never on the real one.
+    @MainActor private func start() throws {
+        try XCTSkipUnless(env["HESPERIDES_UITEST_DEVICE"] != nil, "Manual device driver; set TEST_RUNNER_HESPERIDES_UITEST_DEVICE=1 to run it.")
         continueAfterFailure = false
+        app.launchArguments = ["-uiTesting"]
+        app.launchEnvironment["HESPERIDES_UITEST_VAULT"] = "device-driver"
         app.launch()
     }
 
     /// Replaces the device's vault with the one offered by the peer, then unlocks it.
     @MainActor func testJoin() throws {
+        try start()
         let code = try XCTUnwrap(env["HESPERIDES_UITEST_CODE"], "set HESPERIDES_UITEST_CODE")
-        start()
         let entry = app.buttons["Set Up from Another Device…"].exists
             ? app.buttons["Set Up from Another Device…"]
             : app.buttons["Replace with Vault from Another Device…"]
@@ -44,7 +50,7 @@ final class DeviceDriverTests: XCTestCase {
 
     /// Unlocks, optionally adds a note, syncs with the peer and checks the expected titles.
     @MainActor func testSync() throws {
-        start()
+        try start()
         unlock()
         showAllItems()
         if let title = env["HESPERIDES_UITEST_ADD"] {
@@ -89,7 +95,7 @@ final class DeviceDriverTests: XCTestCase {
 
     /// Unlocks and screenshots the main screens (list, detail, editor, generator).
     @MainActor func testScreens() throws {
-        start()
+        try start()
         unlock()
         showAllItems()
         snapshot("list")

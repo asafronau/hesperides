@@ -53,7 +53,8 @@ The payload is authenticated together with **header bytes** `[0, 10+H)`: magic, 
 
 **Argon2 settings:**
 - Readers MUST reject files with `memoryKiB < 65536`, `iterations < 2`, `parallelism < 1`, or a salt shorter than 16 bytes. This stops an attacker from quietly weakening a vault.
-- Readers MUST reject `memoryKiB > 1048576`, `iterations > 64` or `parallelism > 64`, so a hostile file cannot hang the device or exhaust its memory.
+- Readers MUST reject `memoryKiB > 1048576`, `iterations > 16` or `parallelism > 16`, so a hostile file cannot hang the device or exhaust its memory. A device MAY refuse less (the iOS app refuses `memoryKiB > 524288`); vaults made with the defaults open everywhere.
+- Readers MAY refuse files larger than 64 MiB without reading them.
 - Writers MUST generate a fresh salt and a fresh wrap nonce whenever they create a vault or change its master password.
 
 ## 4. Payload encryption
@@ -117,7 +118,10 @@ ciphertext, tag = AES-256-GCM-Encrypt(key = vaultKey, nonce = random 12 bytes, p
   - `modifiedAt`: the last change of any kind (also the merge clock, §7)
   - `passwordChangedAt` (optional, omitted when unset): the last time a value of a `password`-kind field (template or custom) changed after creation. Tombstones drop it.
   - Sync copies records whole, so all timestamps are kept as they are; a merge never stamps new ones.
-- **Record IDs** MUST be unique within `records`. Readers MUST reject a payload with duplicates.
+- **Record IDs** MUST be unique within `records`, and custom-field IDs within a record. Readers MUST reject a payload with duplicates.
+- **`schemaVersion`** MUST be at least 1.
+- **Field IDs and other member names** are ASCII (so sorting them as UTF-8 bytes and as strings agree, §7).
+- **Settings** outside the offered ranges are clamped when read: `autoLockSeconds` to 60…3600, `clipboardClearSeconds` to 10…120.
 - **Forward compatibility:**
   - Readers MUST keep JSON members and field IDs they don't recognize, and write them back unchanged.
   - If `schemaVersion` is newer than the reader supports, it MUST open the vault read-only.
@@ -146,6 +150,8 @@ The canonical encoding:
 - numbers as integers
 
 Explicit deletes MUST set `modifiedAt` to the deletion time. Trash expiry MUST NOT change `modifiedAt`.
+
+A local change to a record (edit, trash, restore, delete) MUST set `modifiedAt` to the current time or, if that is not later than the record's current `modifiedAt`, to that value plus 1 ms (capped at the maximum timestamp). A change made here therefore always wins over the version it replaced, even if a device with a fast clock dated that version in the future.
 
 ## 8. Test vectors
 

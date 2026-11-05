@@ -15,6 +15,9 @@ public enum VaultError: Error, Equatable, Sendable {
     case payloadCorrupted
     case vaultIDMismatch
     case readOnly
+    /// The vault on disk is no longer the one that was opened (another copy of the app
+    /// changed its password or replaced it); saving would undo that.
+    case changedOnDisk
     case io(String)
 }
 
@@ -32,6 +35,7 @@ extension VaultError: LocalizedError {
         case .payloadCorrupted: "The vault contents are damaged."
         case .vaultIDMismatch: "The vault contents do not match its header."
         case .readOnly: "This vault was created by a newer version of the app and is open read-only."
+        case .changedOnDisk: "The vault was changed by another copy of Hesperides (for example, its password was changed). Lock and unlock it to continue; your last change was not saved."
         case .io(let message): message
         }
     }

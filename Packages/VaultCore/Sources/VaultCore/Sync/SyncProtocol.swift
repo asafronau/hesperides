@@ -34,8 +34,26 @@ public enum SyncProtocol {
             throw SyncError.protocolViolation("malformed message")
         }
         guard message.v == version else { throw SyncError.protocolViolation("version \(message.v)") }
-        if message.kind == .error { throw SyncError.remote(message.error ?? "The other device reported an error.") }
-        return message
+        if message.kind == .error {
+            throw SyncError.remote(sanitized(message.error) ?? "The other device reported an error.")
+        }
+        var cleaned = message
+        cleaned.device = sanitized(message.device)
+        return cleaned
+    }
+
+    /// Text from the other device, made safe to show: no control or bidirectional-override
+    /// characters (which could disguise it), at most 80 characters.
+    static func sanitized(_ text: String?) -> String? {
+        guard let text else { return nil }
+        let scalars = text.unicodeScalars.filter { scalar in
+            switch scalar.properties.generalCategory {
+            case .control, .format, .lineSeparator, .paragraphSeparator, .privateUse, .surrogate, .unassigned: false
+            default: true
+            }
+        }
+        let cleaned = String(String.UnicodeScalarView(scalars)).trimmingCharacters(in: .whitespacesAndNewlines)
+        return cleaned.isEmpty ? nil : String(cleaned.prefix(80))
     }
 
     /// Sends our vault and returns the responder's merged vault file.

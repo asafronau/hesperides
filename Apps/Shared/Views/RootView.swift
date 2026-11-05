@@ -1,3 +1,4 @@
+import AppCore
 import SwiftUI
 import VaultCore
 
@@ -13,6 +14,6 @@ struct RootView: View {
             }
         }
         .animation(.default, value: model.phase)
-        .errorAlert(Binding(get: { model.alertMessage }, set: { model.alertMessage = $0 }))
+        .appAlert(model, enabled: !model.presentation.isShowingSheet)
     }
 }

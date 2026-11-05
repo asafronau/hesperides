@@ -3,79 +3,111 @@ import Observation
 import VaultCore
 
 /// App-level errors (vault-level ones are `VaultError`).
-enum AppError: LocalizedError {
+public enum AppError: LocalizedError, Equatable {
     case locked
     case lockedDuringOperation
     case vaultChangedDuringUnlock
+    case titleRequired
 
-    var errorDescription: String? {
+    public var errorDescription: String? {
         switch self {
         case .locked: "The vault is locked."
         case .lockedDuringOperation: "The vault was locked before this could finish. Nothing was changed."
         case .vaultChangedDuringUnlock: "The vault file changed while unlocking (a restore or replace). Try unlocking again."
+        case .titleRequired: "Enter a title."
         }
     }
 }
 
 /// App-wide state: owns the unlocked vault (only while unlocked), persistence and auto-lock.
 @Observable
-final class AppModel {
-    enum Phase {
+public final class AppModel {
+    public enum Phase: Equatable, Sendable {
         case needsSetup
         case locked
         case unlocked
     }
 
-    enum SyncSheetMode: Hashable, Identifiable {
+    public enum SyncSheetMode: Hashable, Identifiable, Sendable {
         case sync, addDevice
-        var id: Self { self }
+        public var id: Self { self }
     }
 
-    struct EditSession: Identifiable {
-        var record: Record
-        var isNew: Bool
-        var id: UUID { record.id }
+    public struct EditSession: Identifiable {
+        public var record: Record
+        public var isNew: Bool
+        public var id: UUID { record.id }
+
+        public init(record: Record, isNew: Bool) {
+            self.record = record
+            self.isNew = isNew
+        }
     }
 
     /// What is on screen besides the main window. Reset as a whole when the vault locks, so a
     /// sheet added later can't be forgotten.
-    struct Presentation {
-        var editing: EditSession?
-        var showGenerator = false
-        var syncSheet: SyncSheetMode?
+    public struct Presentation {
+        public var editing: EditSession?
+        public var showGenerator = false
+        public var syncSheet: SyncSheetMode?
         /// iOS only (macOS uses the Settings window).
-        var showSettings = false
-        var toast: String?
+        public var showSettings = false
+        public var toast: String?
+
+        public init() {}
+
+        /// True while a sheet covers the main window (alerts must then be shown by the sheet).
+        public var isShowingSheet: Bool { editing != nil || showGenerator || syncSheet != nil || showSettings }
     }
 
-    private(set) var phase: Phase
+    /// What `save(_:in:overwrite:)` did.
+    public enum SaveOutcome: Equatable, Sendable {
+        case saved
+        /// Nothing changed, so nothing was written (the editor is closed).
+        case unchanged
+        /// The record changed elsewhere (sync, import) since editing began; nothing was
+        /// written. Save again with `overwrite: true` to keep this version.
+        case conflict
+    }
+
+    public private(set) var phase: Phase
     /// The decrypted vault. Non-nil only while unlocked; set to nil to lock.
-    private(set) var vault: UnlockedVault?
-    var presentation = Presentation()
+    public private(set) var vault: UnlockedVault?
+    public var presentation = Presentation()
     /// Set when a new record is saved, so the list can select it.
-    var lastCreatedID: UUID?
-    var alertMessage: String?
+    public var lastCreatedID: UUID?
+    public var alertMessage: String?
 
-    let repository: VaultRepository
-    let clipboard = Clipboard()
-    let sync = SyncCoordinator()
+    public let repository: VaultRepository
+    public let sync: SyncCoordinator
+    @ObservationIgnored let clipboard: Clipboard
 
-    @ObservationIgnored private var lastActivity = Date()
-    @ObservationIgnored private var lockTimer: Timer?
+    @ObservationIgnored private let now: () -> ContinuousClock.Instant
+    @ObservationIgnored private let sleep: @Sendable (Duration) async throws -> Void
+    @ObservationIgnored private let makeKDF: @Sendable () -> KDFParameters?
+    @ObservationIgnored private var lastActivity: ContinuousClock.Instant
+    @ObservationIgnored private var lockTask: Task<Void, Never>?
     @ObservationIgnored private var toastTask: Task<Void, Never>?
     /// Incremented on every unlock, so slow operations can tell if the vault was locked
     /// (and possibly unlocked again) while they ran.
     @ObservationIgnored private var unlockGeneration = 0
 
-    init(repository: VaultRepository = VaultRepository(directory: VaultRepository.defaultDirectory)) {
-        self.repository = repository
+    public init(dependencies: AppDependencies = .live()) {
+        repository = dependencies.repository
+        clipboard = Clipboard(pasteboard: dependencies.pasteboard, sleep: dependencies.sleep)
+        sync = SyncCoordinator(network: dependencies.network, device: dependencies.device, sleep: dependencies.sleep)
+        now = dependencies.now
+        sleep = dependencies.sleep
+        makeKDF = dependencies.makeKDF
+        lastActivity = dependencies.now()
         phase = repository.vaultExists ? .locked : .needsSetup
         sync.attach(self)
+        clipboard.clearExpired()
     }
 
-    var payload: VaultPayload? { vault?.payload }
-    var settings: VaultSettings { vault?.payload.settings ?? VaultSettings() }
-    var isReadOnly: Bool { vault?.isReadOnly ?? false }
+    public var payload: VaultPayload? { vault?.payload }
+    public var settings: VaultSettings { vault?.payload.settings ?? VaultSettings() }
+    public var isReadOnly: Bool { vault?.isReadOnly ?? false }
 
     private func requireVault() throws -> UnlockedVault {
         guard let vault else { throw AppError.locked }
@@ -84,15 +116,16 @@ final class AppModel {
 
     // MARK: - Create / unlock / lock
 
-    func createVault(password: String) async throws {
+    public func createVault(password: String) async throws {
+        let kdf = makeKDF()
         let vault = try await Task.detached(priority: .userInitiated) {
-            try UnlockedVault.create(password: password)
+            try UnlockedVault.create(password: password, kdf: kdf)
         }.value
         try repository.write(vault.sealed())
         didUnlock(vault)
     }
 
-    func unlock(password: String) async throws {
+    public func unlock(password: String) async throws {
         let file = try repository.readVault()
         let vault = try await Task.detached(priority: .userInitiated) {
             try UnlockedVault.open(file: file, password: password)
@@ -114,37 +147,48 @@ final class AppModel {
         startLockTimer()
     }
 
-    func lock() {
+    public func lock() {
         guard phase == .unlocked else { return }
         sync.reset()
         presentation = Presentation()
+        alertMessage = nil
+        lastCreatedID = nil
         vault = nil
         clipboard.clearIfOurs()
-        lockTimer?.invalidate()
-        lockTimer = nil
+        lockTask?.cancel()
+        lockTask = nil
         phase = .locked
     }
 
     // MARK: - Auto-lock
 
     /// Called on user input inside the app (and while typing in editors).
-    func noteActivity() {
-        lastActivity = Date()
+    public func noteActivity() {
+        lastActivity = now()
     }
+
+    /// How often inactivity is checked while unlocked.
+    public static let inactivityCheckInterval: Duration = .seconds(5)
 
     private func startLockTimer() {
-        lockTimer?.invalidate()
-        let timer = Timer(timeInterval: 5, repeats: true) { [weak self] _ in
-            MainActor.assumeIsolated { self?.checkInactivity() }
+        lockTask?.cancel()
+        let sleep = sleep
+        // Main-actor work also runs while a menu is open (the main queue is served in the
+        // run loop's common modes), so the check keeps running then too.
+        lockTask = Task { [weak self] in
+            while true {
+                do { try await sleep(Self.inactivityCheckInterval) } catch { return }
+                guard let self else { return }
+                self.checkInactivity()
+            }
         }
-        // `.common` keeps it firing while a menu is open (event-tracking run loop mode).
-        RunLoop.main.add(timer, forMode: .common)
-        lockTimer = timer
     }
 
-    func checkInactivity(now: Date = Date()) {
+    /// Locks if there was no activity for the auto-lock interval. Runs every few seconds and
+    /// whenever the app comes back to the front.
+    public func checkInactivity() {
         guard phase == .unlocked else { return }
-        if now.timeIntervalSince(lastActivity) >= TimeInterval(settings.autoLockSeconds) {
+        if now() - lastActivity >= .seconds(settings.autoLockSeconds) {
             lock()
         }
     }
@@ -171,48 +215,64 @@ final class AppModel {
         }
     }
 
+    /// Applies `change` and saves, unless it changed nothing: a no-op would still rotate the
+    /// backups and push real history out.
     private func mutateOrThrow<T>(_ change: (inout VaultPayload) -> T) throws -> T {
         var updated = try requireVault()
         let result = try updated.update(change)
-        try commit(updated)
+        if updated.payload != vault?.payload { try commit(updated) }
         return result
     }
 
     // MARK: - Records
 
-    func newRecord(template: RecordTemplate) {
+    public func newRecord(template: RecordTemplate) {
         guard !isReadOnly else { return }
         presentation.editing = EditSession(record: Record(template: template, title: ""), isNew: true)
     }
 
-    func edit(_ record: Record) {
+    public func edit(_ record: Record) {
         guard !isReadOnly else { return }
         presentation.editing = EditSession(record: record, isNew: false)
     }
 
     /// True if the record changed (sync, import) since the edit session started.
-    func changedSinceEditing(_ session: EditSession) -> Bool {
+    public func changedSinceEditing(_ session: EditSession) -> Bool {
         guard !session.isNew else { return false }
         return payload?.record(session.record.id) != session.record
     }
 
-    func saveRecord(_ record: Record, from session: EditSession) {
-        guard mutate({ $0.upsert(record) }) else { return }
+    /// Saves the editor's draft (normalized first) and closes the editor. An unchanged draft
+    /// is not written: that would bump `modifiedAt` and could beat a real edit made on another
+    /// device. If saving fails the error is thrown and the editor stays open, draft intact.
+    @discardableResult
+    public func save(_ draft: Record, in session: EditSession, overwrite: Bool = false) throws -> SaveOutcome {
+        let record = draft.normalizedForSave()
+        guard !record.title.isEmpty else { throw AppError.titleRequired }
+        if !session.isNew {
+            if record == session.record.normalizedForSave() {
+                presentation.editing = nil
+                return .unchanged
+            }
+            if !overwrite, changedSinceEditing(session) { return .conflict }
+        }
+        try mutateOrThrow { $0.upsert(record) }
         presentation.editing = nil
         if session.isNew { lastCreatedID = record.id }
+        return .saved
     }
 
-    func toggleFavorite(_ id: UUID) {
+    public func toggleFavorite(_ id: UUID) {
         guard var record = payload?.record(id) else { return }
         record.favorite.toggle()
         mutate { $0.upsert(record) }
     }
 
-    func trash(_ id: UUID) { mutate { $0.trash(id) } }
-    func restore(_ id: UUID) { mutate { $0.restore(id) } }
-    func purge(_ id: UUID) { mutate { $0.purge(id) } }
+    public func trash(_ id: UUID) { mutate { $0.trash(id) } }
+    public func restore(_ id: UUID) { mutate { $0.restore(id) } }
+    public func purge(_ id: UUID) { mutate { $0.purge(id) } }
 
-    func emptyTrash() {
+    public func emptyTrash() {
         mutate { payload in
             for record in payload.trashedRecords { payload.purge(record.id) }
         }
@@ -220,7 +280,7 @@ final class AppModel {
 
     // MARK: - Settings
 
-    func updateSettings(_ change: (inout VaultSettings) -> Void) {
+    public func updateSettings(_ change: (inout VaultSettings) -> Void) {
         guard let current = vault?.payload.settings, !isReadOnly else { return }
         var updated = current
         change(&updated)
@@ -231,11 +291,12 @@ final class AppModel {
     /// Changes the master password and rotates the vault key (DESIGN.md §4). Argon2 runs off
     /// the main actor; the result is applied to the *live* vault afterwards, so edits made
     /// meanwhile are kept.
-    func changePassword(current: String, new: String) async throws {
+    public func changePassword(current: String, new: String) async throws {
         let snapshot = try requireVault()
         let generation = unlockGeneration
+        let kdf = makeKDF()
         let credentials = try await Task.detached(priority: .userInitiated) {
-            try snapshot.makeNewCredentials(current: current, new: new)
+            try snapshot.makeNewCredentials(current: current, new: new, kdf: kdf)
         }.value
         guard phase == .unlocked, unlockGeneration == generation, let previous = vault else {
             throw AppError.lockedDuringOperation
@@ -249,16 +310,23 @@ final class AppModel {
 
     // MARK: - Clipboard
 
-    func copy(_ value: String, label: String) {
+    /// Clears a secret this app left on the clipboard past its expiry (the app may have been
+    /// killed before it could). Call when the app becomes active.
+    public func clearExpiredClipboard() {
+        clipboard.clearExpired()
+    }
+
+    public func copy(_ value: String, label: String) {
         clipboard.copy(value, clearAfter: settings.clipboardClearSeconds)
         showToast("\(label) copied. Clears in \(settings.clipboardClearSeconds) s.")
     }
 
-    func showToast(_ message: String) {
+    public func showToast(_ message: String) {
         presentation.toast = message
         toastTask?.cancel()
+        let sleep = sleep
         toastTask = Task { [weak self] in
-            try? await Task.sleep(for: .seconds(2.5))
+            try? await sleep(.seconds(2.5))
             guard !Task.isCancelled else { return }
             self?.presentation.toast = nil
         }
@@ -267,13 +335,13 @@ final class AppModel {
     // MARK: - Files: export, import, sync, backups
 
     /// The current vault as an encrypted file (for export or a sync peer).
-    func sealedVault() throws -> Data {
+    public func sealedVault() throws -> Data {
         try requireVault().sealed()
     }
 
     /// Merges records from another vault file, which may have a different master password.
     /// Returns the number of records added or updated.
-    func importAndMerge(file: Data, password: String) async throws -> Int {
+    public func importAndMerge(file: Data, password: String) async throws -> Int {
         let generation = unlockGeneration
         let other = try await Task.detached(priority: .userInitiated) {
             try UnlockedVault.open(file: file, password: password)
@@ -283,7 +351,7 @@ final class AppModel {
     }
 
     /// Merges a peer's copy of this vault and saves. Returns the number of records added or updated.
-    func mergeFromPeer(file: Data) throws -> Int {
+    public func mergeFromPeer(file: Data) throws -> Int {
         var updated = try requireVault()
         let changed = try updated.merge(sibling: updated.openSibling(file: file))
         if changed > 0 { try commit(updated) }
@@ -293,13 +361,14 @@ final class AppModel {
     /// Replaces the vault with an existing vault file (first launch, pairing or restore). The
     /// current file, if any, is kept as a "replaced vault" backup. The app ends up locked
     /// (also when it was in `needsSetup`, which `lock()` alone wouldn't change).
-    func replaceVault(with data: Data) throws {
+    public func replaceVault(with data: Data) throws {
+        try VaultRepository.validateReplacement(data)  // a bad file changes nothing, not even the lock state
         lock()
         try repository.replaceVault(with: data)
         phase = .locked
     }
 
-    func restore(_ backup: VaultRepository.Backup) throws {
+    public func restore(_ backup: VaultRepository.Backup) throws {
         try replaceVault(with: repository.readBackup(backup))
     }
 }

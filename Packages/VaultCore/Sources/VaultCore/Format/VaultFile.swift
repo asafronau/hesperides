@@ -56,7 +56,7 @@ enum VaultFile {
 
     static func parse(_ file: Data) throws(VaultError) -> Parsed {
         let file = Data(file)  // rebase indices to 0
-        guard file.count >= prefixLength, file.prefix(4) == magic else { throw .notAVault }
+        guard file.count >= prefixLength, file.count <= VaultRepository.maximumFileSize, file.prefix(4) == magic else { throw .notAVault }
         let version = file.uint16BE(at: 4)
         guard version == formatVersion else { throw .unsupportedFormatVersion(version) }
         let headerLength = Int(file.uint32BE(at: 6))

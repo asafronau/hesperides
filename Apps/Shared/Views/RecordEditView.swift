@@ -1,3 +1,4 @@
+import AppCore
 import SwiftUI
 import VaultCore
 
@@ -9,6 +10,7 @@ struct RecordEditView: View {
     @State private var generatorTarget: GeneratorTarget?
     @State private var confirmDiscard = false
     @State private var confirmOverwrite = false
+    @State private var saveError: String?
 
     struct GeneratorTarget: Identifiable {
         enum Field { case template(String), custom(UUID) }
@@ -31,6 +33,7 @@ struct RecordEditView: View {
                 HStack(spacing: 12) {
                     TemplateIcon(template: template, size: 32)
                     TextField("Title", text: $draft.title, prompt: Text("Title (required)"))
+                        .accessibilityIdentifier(AccessibilityID.editTitle)
                         .font(.title3)
                 }
                 Toggle("Favorite", isOn: $draft.favorite)
@@ -78,7 +81,7 @@ struct RecordEditView: View {
             onCancel: { if hasChanges { confirmDiscard = true } else { dismiss() } },
             confirmTitle: "Save",
             canConfirm: canSave,
-            onConfirm: save
+            onConfirm: { save() }
         )
         .macSheetSize(minWidth: 520, minHeight: 560, idealHeight: 700)
         .interactiveDismissDisabled(hasChanges)
@@ -86,12 +89,14 @@ struct RecordEditView: View {
         // are not seen by the app's window).
         .onChange(of: draft) { model.noteActivity() }
         .confirmationDialog("This item was changed on another device or by an import while you were editing.", isPresented: $confirmOverwrite, titleVisibility: .visible) {
-            Button("Save My Version", role: .destructive, action: commit)
+            Button("Save My Version", role: .destructive) { save(overwrite: true) }
             Button("Discard My Changes") { dismiss() }
         }
         .confirmationDialog("Discard changes?", isPresented: $confirmDiscard) {
             Button("Discard Changes", role: .destructive) { dismiss() }
         }
+        .errorAlert($saveError)
+        .appAlert(model)
         .sheet(item: $generatorTarget) { target in
             GeneratorSheet(mode: .pick { password in apply(password, to: target.field) }, options: model.settings.generator)
         }
@@ -113,21 +118,18 @@ struct RecordEditView: View {
         }
     }
 
-    private func save() {
+    /// Saves through the model, which decides between saved, unchanged and conflict. On
+    /// failure the sheet stays open with the draft, and shows the error.
+    private func save(overwrite: Bool = false) {
         guard canSave else { return }
-        // An unchanged record is not re-saved: that would bump `modifiedAt` and could win a
-        // sync merge against a real edit made on another device.
-        guard hasChanges || session.isNew else { return dismiss() }
-        if model.changedSinceEditing(session) {
-            confirmOverwrite = true
-        } else {
-            commit()
+        do {
+            switch try model.save(draft, in: session, overwrite: overwrite) {
+            case .saved, .unchanged: dismiss()
+            case .conflict: confirmOverwrite = true
+            }
+        } catch {
+            saveError = error.localizedDescription
         }
-    }
-
-    private func commit() {
-        model.saveRecord(draft.normalizedForSave(), from: session)
-        dismiss()
     }
 }
 
@@ -161,6 +163,7 @@ struct FieldEditor: View {
     /// Shows a generator button for password fields when set.
     var onGenerate: (() -> Void)?
     @State private var revealed = false
+    @Environment(\.isScreenCaptured) private var isScreenCaptured
 
     var body: some View {
         switch kind {
@@ -169,6 +172,7 @@ struct FieldEditor: View {
                 Text(label).font(.caption).foregroundStyle(.secondary)
                 TextEditor(text: $text)
                     .font(.body)
+                    .writingToolsBehavior(.disabled)  // notes often hold recovery codes
                     .padding(.horizontal, -5)  // the text view's line padding; aligns text with the label
                     .frame(minHeight: 70)
                     .scrollContentBackground(.hidden)
@@ -186,6 +190,7 @@ struct FieldEditor: View {
                     }
                     .plainEntry()
                     .keyboard(kind == .password ? .ascii : .numbers)
+                    .writingToolsBehavior(.disabled)
                     .formEntry(label)
                     Button {
                         revealed.toggle()
@@ -195,6 +200,8 @@ struct FieldEditor: View {
                     .buttonStyle(.borderless)
                     .help(revealed ? "Hide" : "Reveal")
                     .accessibilityLabel(revealed ? "Hide \(label)" : "Reveal \(label)")
+                    .disabled(isScreenCaptured)
+                    .onChange(of: isScreenCaptured, initial: true) { if isScreenCaptured { revealed = false } }
                     if kind == .password, let onGenerate {
                         Button(action: onGenerate) {
                             Image(systemName: "wand.and.stars")

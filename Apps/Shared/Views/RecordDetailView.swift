@@ -1,3 +1,4 @@
+import AppCore
 import SwiftUI
 import VaultCore
 
@@ -74,7 +75,7 @@ struct RecordDetailView: View {
     private var footer: some View {
         VStack(alignment: .leading, spacing: 8) {
             VStack(spacing: 0) {
-                ForEach(Array(historyRows.enumerated()), id: \.offset) { index, row in
+                ForEach(Array(record.history.enumerated()), id: \.offset) { index, row in
                     if index > 0 { Divider().padding(.leading, 14) }
                     HStack {
                         Text(row.label)
@@ -97,22 +98,21 @@ struct RecordDetailView: View {
         }
     }
 
-    private var historyRows: [(label: String, date: Date)] {
-        var rows: [(label: String, date: Date)] = [("Added", record.createdAt)]
-        if record.modifiedAt != record.createdAt { rows.append(("Last modified", record.modifiedAt)) }
-        if let changed = record.passwordChangedAt { rows.append(("Password changed", changed)) }
-        return rows
-    }
 }
 
 /// One read-only field with reveal / copy / open actions.
 struct FieldRow: View {
     @Environment(AppModel.self) private var model
     @Environment(\.openURL) private var openURL
+    @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.isScreenCaptured) private var isScreenCaptured
     let label: String
     let value: String
     let kind: FieldKind
     @State private var revealed = false
+
+    /// A revealed secret is hidden again after this long, so it isn't left on screen.
+    static let revealDuration: Duration = .seconds(30)
 
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: 12) {
@@ -126,6 +126,7 @@ struct FieldRow: View {
             HStack(spacing: 4) {
                 if kind.isConcealed {
                     iconButton(revealed ? "eye.slash" : "eye", help: revealed ? "Hide" : "Reveal") { revealed.toggle() }
+                        .disabled(isScreenCaptured)
                 }
                 if kind == .url, let url = WebAddress.openableURL(value) {
                     iconButton("arrow.up.forward.square", help: "Open in browser") { openURL(url) }
@@ -137,6 +138,13 @@ struct FieldRow: View {
         .padding(.vertical, 10)
         .contentShape(Rectangle())
         .onTapGesture(count: 2, perform: copy)
+        .task(id: revealed) {
+            guard revealed else { return }
+            try? await Task.sleep(for: Self.revealDuration)
+            revealed = false
+        }
+        .onChange(of: scenePhase) { if scenePhase != .active { revealed = false } }
+        .onChange(of: isScreenCaptured, initial: true) { if isScreenCaptured { revealed = false } }
     }
 
     private func copy() { model.copy(kind.copyable(value), label: label) }
@@ -147,7 +155,8 @@ struct FieldRow: View {
             // No text selection on secrets: copying must go through the managed clipboard.
             Text(revealed ? kind.displayed(value) : kind.masked(value))
                 .font(.body.monospaced())
-                .accessibilityLabel(revealed ? label : "\(label), hidden")
+                .accessibilityLabel(label)
+                .accessibilityValue(revealed ? kind.displayed(value) : "hidden")
         } else if kind == .multiline {
             Text(value)
                 .textSelection(.enabled)

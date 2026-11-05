@@ -16,8 +16,8 @@ import Testing
     @Test func advertisementsAreRecognisableOnlyWithTheKeyAndChangeEveryTime() throws {
         let vault = try makeVault()
         let other = try makeVault()
-        let first = SyncAdvertisement.sync(syncKey: vault.syncKey, instance: "abcd1234", kind: "Mac")
-        let second = SyncAdvertisement.sync(syncKey: vault.syncKey, instance: "abcd1234", kind: "Mac")
+        let first = SyncAdvertisement.sync(syncKey: vault.syncKey, instance: "abcd1234ef56", kind: "Mac")
+        let second = SyncAdvertisement.sync(syncKey: vault.syncKey, instance: "abcd1234ef56", kind: "Mac")
         #expect(first.belongs(toVaultWith: vault.syncKey))
         #expect(!first.belongs(toVaultWith: other.syncKey))
         #expect(first.nonce != second.nonce && first.tag != second.tag)  // not trackable across sessions
@@ -26,7 +26,31 @@ import Testing
         #expect(parsed == first)
         #expect(SyncAdvertisement(txt: ["mode": "bogus", "id": "x"]) == nil)
         #expect(first.serviceName == "Hesperides Mac ABCD")
-        #expect(!SyncAdvertisement.pairing(instance: "x", kind: "Mac").belongs(toVaultWith: vault.syncKey))
+        #expect(!SyncAdvertisement.pairing(instance: "abcd1234ef56", kind: "Mac").belongs(toVaultWith: vault.syncKey))
+    }
+
+    @Test func advertisementsFromTheNetworkAreValidated() throws {
+        let valid = SyncAdvertisement.pairing(instance: SyncAdvertisement.makeInstanceID(), kind: "iPhone").txtRecord
+        #expect(SyncAdvertisement(txt: valid) != nil)
+        // Wrong-length, non-hex or uppercase IDs are refused.
+        for id in ["", "abc", "abcd1234ef567", "ABCD1234EF56", "abcd1234ef5g", "abcd 1234ef5"] {
+            #expect(SyncAdvertisement(txt: valid.merging(["id": id]) { $1 }) == nil, "id \(id)")
+        }
+        // Anything but a known device kind is shown generically, so names can't be spoofed.
+        #expect(SyncAdvertisement(txt: valid.merging(["kind": "Jane's iPhone \u{202E}"]) { $1 })?.kind == "Device")
+        // Sync adverts need a well-formed nonce and tag.
+        let vault = try makeVault()
+        let sync = SyncAdvertisement.sync(syncKey: vault.syncKey, instance: "abcd1234ef56", kind: "Mac").txtRecord
+        #expect(SyncAdvertisement(txt: sync) != nil)
+        #expect(SyncAdvertisement(txt: sync.filter { $0.key != "tag" }) == nil)
+        #expect(SyncAdvertisement(txt: sync.merging(["nonce": "zz"]) { $1 }) == nil)
+    }
+
+    @Test func textFromAnotherDeviceIsSanitized() {
+        #expect(SyncProtocol.sanitized("Jane\u{202E}s iPhone\n") == "Janes iPhone")
+        #expect(SyncProtocol.sanitized(String(repeating: "x", count: 500))?.count == 80)
+        #expect(SyncProtocol.sanitized("\u{0007}\u{200B}") == nil)
+        #expect(SyncProtocol.sanitized(nil) == nil)
     }
 
     @Test func pairingCodesAreValidAndForgivingToType() throws {

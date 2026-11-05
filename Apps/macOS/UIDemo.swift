@@ -1,5 +1,6 @@
 #if DEBUG
 import AppKit
+import AppCore
 import SwiftUI
 import VaultCore
 
@@ -18,7 +19,7 @@ enum UIDemo {
     static func makeModel() -> AppModel {
         let dir = FileManager.default.temporaryDirectory.appending(path: "ui-demo-vault")
         try? FileManager.default.removeItem(at: dir)
-        return AppModel(repository: VaultRepository(directory: dir))
+        return AppModel(dependencies: .live(directory: dir))
     }
 
     static func run(_ model: AppModel) async {
@@ -46,7 +47,7 @@ enum UIDemo {
         await pause(1.1)
         var changed = login
         changed.fields[Templates.FieldID.password] = "Fake-N3w!word"
-        model.saveRecord(changed, from: .init(record: login, isNew: false))
+        try? model.save(changed, in: .init(record: login, isNew: false))
         model.lastCreatedID = login.id
         await pause(); snap("03-login-detail")
         dumpTables("03-login-detail")
@@ -134,7 +135,7 @@ enum UIDemo {
     }
 
     private static func add(_ model: AppModel, _ record: Record) {
-        model.saveRecord(record, from: AppModel.EditSession(record: record, isNew: true))
+        try? model.save(record, in: AppModel.EditSession(record: record, isNew: true))
     }
 
     private static func pause(_ seconds: Double = 1.0) async {

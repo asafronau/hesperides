@@ -69,6 +69,11 @@ private final class Once: @unchecked Sendable {
         fired = true
         return true
     }
+
+    var hasFired: Bool {
+        lock.lock(); defer { lock.unlock() }
+        return fired
+    }
 }
 
 /// A connection that exchanges length-prefixed messages.
@@ -270,9 +275,16 @@ public final class SyncBrowser: @unchecked Sendable {
     public struct Peer: Identifiable, Hashable, Sendable {
         public let endpoint: NWEndpoint
         public let advertisement: SyncAdvertisement
-        public var id: String { advertisement.instance }
+        /// The advertised instance plus where it was found: anyone can advertise any
+        /// instance, so two rows with the same name must still be distinct.
+        public var id: String { "\(advertisement.instance)@\(endpoint.debugDescription)" }
         /// e.g. "Mac · 3F9A"
         public var displayName: String { advertisement.displayName }
+
+        public init(endpoint: NWEndpoint, advertisement: SyncAdvertisement) {
+            self.endpoint = endpoint
+            self.advertisement = advertisement
+        }
 
         public static func == (a: Peer, b: Peer) -> Bool { a.id == b.id && a.endpoint == b.endpoint }
         public func hash(into hasher: inout Hasher) { hasher.combine(id) }
@@ -292,7 +304,8 @@ public final class SyncBrowser: @unchecked Sendable {
                 else { return nil }
                 return Peer(endpoint: result.endpoint, advertisement: advertisement)
             }
-            onChange(peers.sorted { $0.displayName < $1.displayName })
+            let unique = Dictionary(peers.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first }).values
+            onChange(unique.sorted { ($0.displayName, $0.id) < ($1.displayName, $1.id) })
         }
         browser.stateUpdateHandler = { state in
             if case .failed(let error) = state { onFailure(SyncError.connectionFailed(error.localizedDescription)) }
@@ -304,16 +317,26 @@ public final class SyncBrowser: @unchecked Sendable {
 }
 
 /// Runs `operation`; if it takes longer than `timeout`, calls `onTimeout` (which must make the
-/// operation finish, e.g. by cancelling its connection) and throws `SyncError.timedOut`.
+/// operation finish, e.g. by cancelling its connection) and throws `SyncError.timedOut`, also
+/// when the operation then fails with another error caused by the cancellation.
 func withTimeout<T: Sendable>(
     _ timeout: Duration,
     onTimeout: @escaping @Sendable () -> Void = {},
     _ operation: @escaping @Sendable () async throws -> T
 ) async throws -> T {
-    try await withThrowingTaskGroup(of: T.self) { group in
-        group.addTask { try await operation() }
+    let timedOut = Once()
+    return try await withThrowingTaskGroup(of: T.self) { group in
+        group.addTask {
+            do {
+                return try await operation()
+            } catch {
+                if timedOut.hasFired { throw SyncError.timedOut }
+                throw error
+            }
+        }
         group.addTask {
             try await Task.sleep(for: timeout)
+            _ = timedOut()
             onTimeout()
             throw SyncError.timedOut
         }

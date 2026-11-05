@@ -1,3 +1,4 @@
+import AppCore
 import SwiftUI
 import VaultCore
 
@@ -28,6 +29,7 @@ struct CreateVaultView: View {
                     Text("I understand that if I forget the master password, my data **cannot be recovered**.")
                         .font(.callout)
                 }
+                .accessibilityIdentifier(AccessibilityID.createAcknowledge)
                 .padding(.top, 4)
             }
             .textFieldStyle(.roundedBorder)
@@ -41,6 +43,7 @@ struct CreateVaultView: View {
                 Button(action: create) {
                     if action.isRunning { ProgressView().controlSize(.small) } else { Text("Create Vault") }
                 }
+                .accessibilityIdentifier(AccessibilityID.createSubmit)
                 .buttonStyle(.glassProminent)
                 .controlSize(.large)
                 .keyboardShortcut(.defaultAction)
@@ -85,6 +88,8 @@ struct UnlockView: View {
             AppMark()
             VStack(spacing: 12) {
                 SecureField("Master password", text: $password)
+                    .masterPasswordEntry()
+                    .accessibilityIdentifier(AccessibilityID.unlockPassword)
                     .textFieldStyle(.roundedBorder)
                     .focused($focused)
                     .onSubmit(unlock)
@@ -96,6 +101,7 @@ struct UnlockView: View {
                 Button(action: unlock) {
                     if action.isRunning { ProgressView().controlSize(.small) } else { Text("Unlock") }
                 }
+                .accessibilityIdentifier(AccessibilityID.unlockSubmit)
                 .buttonStyle(.glassProminent)
                 .controlSize(.large)
                 .keyboardShortcut(.defaultAction)

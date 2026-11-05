@@ -1,4 +1,5 @@
 import AppKit
+import AppCore
 import SwiftUI
 import VaultCore
 
@@ -6,7 +7,7 @@ import VaultCore
 struct HesperidesApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
     #if DEBUG
-    @State private var model = UIDemo.isEnabled ? UIDemo.makeModel() : AppModel()
+    @State private var model = UIDemo.isEnabled ? UIDemo.makeModel() : UITesting.isEnabled ? UITesting.makeModel() : AppModel()
     #else
     @State private var model = AppModel()
     #endif
@@ -86,8 +87,36 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         observers.append((app, app.addObserver(forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { self?.model?.checkInactivity() }
         }))
+        // Clear a copied secret left behind by a run that was killed before clearing it.
+        observers.append((app, app.addObserver(forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.model?.clearExpiredClipboard() }
+        }))
+        // Keep every window (main, sheets, Settings) out of screenshots and screen recordings
+        // made by other apps.
+        observers.append((app, app.addObserver(forName: NSWindow.didBecomeKeyNotification, object: nil, queue: .main) { _ in
+            MainActor.assumeIsolated { for window in NSApp.windows { window.sharingType = .none } }
+        }))
+        for window in NSApp.windows { window.sharingType = .none }
+
         let distributed = DistributedNotificationCenter.default()
-        observers.append((distributed, distributed.addObserver(forName: Notification.Name("com.apple.screenIsLocked"), object: nil, queue: .main, using: lockNow)))
+        for name in ["com.apple.screenIsLocked", "com.apple.screensaver.didstart"] {
+            observers.append((distributed, distributed.addObserver(forName: Notification.Name(name), object: nil, queue: .main, using: lockNow)))
+        }
+    }
+
+    /// One copy of the app at a time: two copies on the same vault could overwrite each
+    /// other's changes. A second copy brings the first to the front and quits.
+    func applicationWillFinishLaunching(_ notification: Notification) {
+        #if DEBUG
+        if UIDemo.isEnabled || UITesting.isEnabled { return }  // throwaway vaults
+        #endif
+        guard let id = Bundle.main.bundleIdentifier else { return }
+        let others = NSRunningApplication.runningApplications(withBundleIdentifier: id)
+            .filter { $0.processIdentifier != ProcessInfo.processInfo.processIdentifier }
+        if let first = others.first {
+            first.activate()
+            NSApp.terminate(nil)
+        }
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }

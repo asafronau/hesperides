@@ -13,10 +13,10 @@ public struct VaultRepository: Sendable {
     }
 
     /// Rolling backups: the newest `keepLatest`, plus the newest of each of the last
-    /// `keepDailyForDays` days. Kept backups (replaced vaults): the newest `keepReplaced`.
+    /// `keepDailyForDays` days. Kept backups (replaced vaults) are never removed automatically,
+    /// so replacing the vault repeatedly can't push the original out.
     public static let keepLatest = 10
     public static let keepDailyForDays = 7
-    public static let keepReplaced = 5
 
     public let directory: URL
     public var vaultURL: URL { directory.appending(path: "vault.hesp") }
@@ -27,6 +27,10 @@ public struct VaultRepository: Sendable {
     }
 
     /// `~/Library/Application Support/Hesperides` (inside the app container when sandboxed).
+    /// No vault file is larger (sync messages are capped at 64 MiB); bigger files are refused
+    /// before they are read.
+    public static let maximumFileSize = 64 << 20
+
     public static var defaultDirectory: URL {
         URL.applicationSupportDirectory.appending(path: "Hesperides", directoryHint: .isDirectory)
     }
@@ -37,16 +41,33 @@ public struct VaultRepository: Sendable {
         do { return try Data(contentsOf: vaultURL) } catch { throw .io("Could not read the vault: \(error.localizedDescription)") }
     }
 
-    /// Atomically replaces the vault with `data`, keeping the current file as a backup.
+    /// Atomically replaces the vault with `data` (the same vault, re-sealed), keeping the
+    /// current file as a backup. Refuses with `.changedOnDisk` if the file on disk no longer
+    /// has the same header, so a stale copy of the app can't undo a password change.
     public func write(_ data: Data, now: Date = Date()) throws(VaultError) {
+        try requireHeaderOnDisk(VaultFile.parse(data).headerBytes)
         try write(data, backup: .rolling, now: now)
     }
 
     /// Replaces the vault with another file (restore, pairing, import). The current file is
-    /// kept as a "replaced vault" backup.
+    /// kept as a "replaced vault" backup. Refuses files that are not vaults or that this
+    /// device could not open (e.g. hostile key-derivation settings).
     public func replaceVault(with data: Data, now: Date = Date()) throws(VaultError) {
-        _ = try VaultFile.parse(data)  // refuse anything that is not a vault
+        try Self.validateReplacement(data)
         try write(data, backup: .kept, now: now)
+    }
+
+    /// Throws unless `data` is a vault file this device could open (format, version and
+    /// key-derivation settings); checked before anything is replaced.
+    public static func validateReplacement(_ data: Data) throws(VaultError) {
+        try VaultFile.parse(data).header.kdf.validate()
+    }
+
+    /// Throws `.changedOnDisk` unless the vault on disk has header `expected` (or there is no
+    /// readable vault, which a save may create or repair).
+    private func requireHeaderOnDisk(_ expected: Data) throws(VaultError) {
+        guard vaultExists, let current = try? VaultFile.parse(readVault()) else { return }
+        guard current.headerBytes == expected else { throw .changedOnDisk }
     }
 
     enum BackupPolicy { case none, rolling, kept }
@@ -78,6 +99,7 @@ public struct VaultRepository: Sendable {
     /// Backups that open with neither key are damaged and are deleted, except replaced-vault
     /// backups, which may belong to an older key on purpose and are left alone.
     public func commitPasswordChange(from previous: UnlockedVault, to updated: UnlockedVault) throws(VaultError) {
+        try requireHeaderOnDisk(VaultFile.headerBytes(for: previous.header))
         var staged: [(original: URL, pending: URL)] = []
         var damaged: [URL] = []
         func discardStaged() { for item in staged { try? FileManager.default.removeItem(at: item.pending) } }
@@ -171,7 +193,7 @@ public struct VaultRepository: Sendable {
         let backups = listBackups()
         let rolling = backups.filter { !$0.isKept }
         var keep = Set(rolling.prefix(Self.keepLatest).map(\.url))
-        keep.formUnion(backups.filter(\.isKept).prefix(Self.keepReplaced).map(\.url))
+        keep.formUnion(backups.filter(\.isKept).map(\.url))
         let cutoff = calendar.date(byAdding: .day, value: -Self.keepDailyForDays, to: now) ?? now
         var seenDays = Set<DateComponents>()
         for backup in rolling where backup.date >= cutoff {
@@ -188,6 +210,9 @@ public struct VaultRepository: Sendable {
         try data.write(to: url, options: [.atomic, .completeFileProtection])
         #else
         try data.write(to: url, options: [.atomic])
+        // Best effort (the container is private anyway): the file is already in place, so a
+        // failure here must not be reported as a failed save.
+        try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
         #endif
     }
 

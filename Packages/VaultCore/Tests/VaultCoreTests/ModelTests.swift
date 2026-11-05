@@ -143,13 +143,14 @@ import Testing
         let t0 = Date(unixMilliseconds: 1_000_000_000_000)
         p.upsert(r, now: t0)
         p.trash(r.id, now: t0)
+        let trashedVersion = try #require(p.record(r.id))
         let early = p.purgeExpiredTrash(now: t0.addingTimeInterval(29 * 86400))
         #expect(!early)
         let expired = p.purgeExpiredTrash(now: t0.addingTimeInterval(30 * 86400))
         #expect(expired)
         let tomb = try #require(p.record(r.id))
         #expect(tomb.isTombstone && tomb.isExpiryTombstone)
-        #expect(tomb.modifiedAt == t0)  // keeps the trash time, so later restores elsewhere win
+        #expect(tomb.modifiedAt == trashedVersion.modifiedAt)  // keeps the trash time, so later restores elsewhere win
         #expect(tomb.deletedAt == t0.addingTimeInterval(VaultPayload.trashRetention))
     }
 

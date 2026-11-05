@@ -23,8 +23,18 @@ public struct KDFParameters: Codable, Equatable, Sendable {
     public static let minimumIterations: UInt32 = 2
     /// Maximums enforced on open, so a hostile file cannot hang or exhaust the device.
     public static let maximumMemoryKiB: UInt32 = 1_048_576
-    public static let maximumIterations: UInt32 = 64
-    public static let maximumParallelism: UInt32 = 64
+    public static let maximumIterations: UInt32 = 16
+    public static let maximumParallelism: UInt32 = 16
+
+    /// The largest memory cost this device runs. A hostile file could otherwise make an
+    /// iPhone run out of memory; vaults made with the defaults (256 MiB) open everywhere.
+    public static var deviceMaximumMemoryKiB: UInt32 {
+        #if os(iOS)
+        524_288  // 512 MiB
+        #else
+        maximumMemoryKiB
+        #endif
+    }
     public static let minimumSaltLength = 16
     public static let defaultSaltLength = 16
 
@@ -56,7 +66,7 @@ public struct KDFParameters: Codable, Equatable, Sendable {
               parallelism >= 1,
               salt.count >= Self.minimumSaltLength
         else { throw .kdfParametersTooWeak }
-        guard memoryKiB <= Self.maximumMemoryKiB,
+        guard memoryKiB <= min(Self.maximumMemoryKiB, Self.deviceMaximumMemoryKiB),
               iterations <= Self.maximumIterations,
               parallelism <= Self.maximumParallelism
         else {

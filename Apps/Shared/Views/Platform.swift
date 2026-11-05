@@ -75,10 +75,12 @@ extension View {
         confirmTitle: String? = nil,
         canConfirm: Bool = true,
         working: Bool = false,
+        cancelStopsWork: Bool = false,
         onConfirm: (() -> Void)? = nil
     ) -> some View {
         SheetChrome(title: title, cancelTitle: cancelTitle, onCancel: onCancel, confirmTitle: confirmTitle,
-                    canConfirm: canConfirm, working: working, onConfirm: onConfirm, content: self)
+                    canConfirm: canConfirm, working: working, cancelStopsWork: cancelStopsWork,
+                    onConfirm: onConfirm, content: self)
     }
 }
 
@@ -89,8 +91,13 @@ private struct SheetChrome<Content: View>: View {
     let confirmTitle: String?
     let canConfirm: Bool
     let working: Bool
+    /// If false, Cancel is disabled while working: closing the sheet would not stop the
+    /// operation (e.g. a password change), so it would finish unseen.
+    let cancelStopsWork: Bool
     let onConfirm: (() -> Void)?
     let content: Content
+
+    private var cancelDisabled: Bool { working && !cancelStopsWork }
 
     var body: some View {
         #if os(macOS)
@@ -104,6 +111,7 @@ private struct SheetChrome<Content: View>: View {
                 Spacer()
                 Button(cancelTitle, role: .cancel, action: onCancel)
                     .keyboardShortcut(.cancelAction)
+                    .disabled(cancelDisabled)
                 if let confirmTitle, let onConfirm {
                     Button(action: onConfirm) {
                         if working { ProgressView().controlSize(.small) } else { Text(confirmTitle) }
@@ -123,6 +131,7 @@ private struct SheetChrome<Content: View>: View {
                 .toolbar {
                     ToolbarItem(placement: .cancellationAction) {
                         Button(cancelTitle, role: .cancel, action: onCancel)
+                            .disabled(cancelDisabled)
                     }
                     if let confirmTitle, let onConfirm {
                         ToolbarItem(placement: .confirmationAction) {
@@ -156,22 +165,20 @@ enum EntryKeyboard {
     #endif
 }
 
-enum DeviceInfo {
-    /// Generic kind shown to other devices before connecting ("Mac", "iPhone", "iPad").
-    static var kind: String {
-        #if os(macOS)
-        "Mac"
-        #else
-        UIDevice.current.userInterfaceIdiom == .pad ? "iPad" : "iPhone"
-        #endif
-    }
+extension EnvironmentValues {
+    /// True while the screen is being recorded, mirrored or shared (iOS): secrets stay masked.
+    @Entry var isScreenCaptured = false
+}
 
-    /// The user-facing device name; only sent inside an encrypted sync connection.
-    static var name: String {
-        #if os(macOS)
-        Host.current().localizedName ?? "Mac"
+extension View {
+    /// For master password fields. iOS: marks the field as a one-time code so the system does
+    /// not offer Passwords AutoFill or to save the master password to iCloud Keychain (there
+    /// is no direct opt-out; `.password` and nil both still trigger it).
+    func masterPasswordEntry() -> some View {
+        #if os(iOS)
+        textContentType(.oneTimeCode)
         #else
-        UIDevice.current.name
+        self
         #endif
     }
 }
