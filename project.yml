@@ -33,7 +33,9 @@ settings:
     ENABLE_USER_SCRIPT_SANDBOXING: "YES"
     DEAD_CODE_STRIPPING: "YES"
   configs:
-    # Release builds can't be attached to by a debugger or another process (no get-task-allow).
+    # macOS Release builds can't be attached to by a debugger or another process (no
+    # get-task-allow). iOS builds signed with a development profile keep it: the profile
+    # grants it, and only a distribution profile (paid account) removes it.
     Release:
       CODE_SIGN_INJECT_BASE_ENTITLEMENTS: "NO"
 packages:
