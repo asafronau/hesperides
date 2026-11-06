@@ -18,10 +18,14 @@ struct CreateVaultView: View {
     var body: some View {
         VStack(spacing: 24) {
             AppMark()
-            Text("Create a vault. Everything is encrypted with your master password and stays on this device.")
-                .multilineTextAlignment(.center)
-                .foregroundStyle(.secondary)
-                .frame(maxWidth: 380)
+            VStack(spacing: 8) {
+                Text("Create a vault. Everything is encrypted with your master password and stays on this device.")
+                Text("Already use Hesperides on another device? Choose **Set Up from Another Device** below instead. A new vault never syncs with an existing one, even with the same master password.")
+                    .font(.callout)
+            }
+            .multilineTextAlignment(.center)
+            .foregroundStyle(.secondary)
+            .frame(maxWidth: 380)
 
             VStack(alignment: .leading, spacing: 10) {
                 NewPasswordFields(label: "Master password", password: $password, confirmation: $confirmation, onSubmit: create)

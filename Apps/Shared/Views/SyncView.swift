@@ -43,7 +43,7 @@ struct SyncView: View {
                 } header: {
                     Text("Devices with this vault")
                 } footer: {
-                    Text("Open Sync on the other device too. This device appears there as “\(sync.ownDisplayName)”. Only devices that hold this vault with the same master password can connect, and only over your local network.")
+                    Text("Open Sync on the other device too. This device appears there as “\(sync.ownDisplayName)”. Only devices that hold this same vault appear, and only on your local network. A vault created on another device never syncs with this one, even with the same master password: add that device with Add a Device instead. The same applies after a master password change.")
                 }
             case .addDevice:
                 Section {
@@ -55,7 +55,7 @@ struct SyncView: View {
                                 .lineLimit(1)
                                 .accessibilityLabel("Pairing code")
                                 .accessibilityValue(code.map(String.init).joined(separator: " "))
-                            Text("On the new device, choose “Set Up from Another Device”, pick “\(sync.ownDisplayName)” and enter this code.")
+                            Text("On the other device, choose “Set Up from Another Device”. If it already has a vault, lock it and choose “Replace with Vault from Another Device” instead. Then pick “\(sync.ownDisplayName)” and enter this code.")
                                 .font(.callout)
                                 .foregroundStyle(.secondary)
                                 .multilineTextAlignment(.center)
